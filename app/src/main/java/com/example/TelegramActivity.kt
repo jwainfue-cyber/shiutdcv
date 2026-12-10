@@ -122,6 +122,7 @@ class TelegramActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         ensureIsolatedDataDirectory()
         extractIntentTarget(intent)
@@ -200,6 +201,7 @@ class TelegramActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         bridgeState.value = TelegramBridgeClient.getState(this)
         pushStateToWebView()
     }
@@ -394,6 +396,7 @@ class TelegramActivity : ComponentActivity() {
             win.attributes = params
             win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+        win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyPopupWebViewScale(popup)
         telegramWebView?.postDelayed({ applyPopupWebViewScale(isPopupMode.value) }, 140L)
     }
