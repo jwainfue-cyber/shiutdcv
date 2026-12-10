@@ -93,6 +93,7 @@ object XAutoSignupHelper {
                 let humanReported = false;
                 let lastCreateAccClickAt = 0;
                 let svgQrCache = {};
+                let lastReportedXPageKey = '';
 
                 function resetCycleState(newCid) {
                   activeCycleId = newCid;
@@ -138,6 +139,7 @@ object XAutoSignupHelper {
                   humanReported = false;
                   lastCreateAccClickAt = 0;
                   svgQrCache = {};
+                  lastReportedXPageKey = '';
                   window.__blastXBrowserDone = false;
                   try { sessionStorage.removeItem('__blastXBrowserDoneCycle'); } catch (_) {}
                   try { sessionStorage.removeItem('__blastXBrowserDone'); } catch (_) {}
@@ -657,6 +659,24 @@ object XAutoSignupHelper {
                   return false;
                 }
 
+                function computeXPageKey(lowText, href) {
+                  const path = (location.pathname || '').toLowerCase();
+                  if (lowText.includes("all set") || lowText.includes("you're all set") || lowText.includes("you’re all set") || lowText.includes('two-factor authentication is now on')) return 'x_2fa_done:' + path;
+                  if (lowText.includes('protect your account') || lowText.includes('just two steps')) return 'x_2fa_protect:' + path;
+                  if (lowText.includes('enter the confirmation code') || lowText.includes('authentication app generates')) return 'x_2fa_totp:' + path;
+                  if (lowText.includes('link your app') || lowText.includes('link an authentication app') || lowText.includes('scan the qr') || lowText.includes('enter this key') || lowText.includes('secret key')) return 'x_2fa_qr:' + path;
+                  if (lowText.includes("verify it's you") || lowText.includes("verify it’s you")) return 'x_2fa_verify:' + path;
+                  if (lowText.includes('we sent you a code') || lowText.includes('enter it below to verify') || lowText.includes('verification code')) return 'x_otp:' + path;
+                  if (lowText.includes('privacy preferences') || lowText.includes('customize your experience')) return 'x_privacy:' + path;
+                  if (lowText.includes('set up your account')) return 'x_setup_account:' + path;
+                  if (lowText.includes("when's your birthday") || lowText.includes("when’s your birthday")) return 'x_dob:' + path;
+                  if (lowText.includes("see what's happening") || lowText.includes("see what’s happening")) return 'x_email:' + path;
+                  if (lowText.includes('sign in to x') || lowText.includes('happening now')) return 'x_landing:' + path;
+                  if (href.includes('login_verification')) return 'x_2fa_settings:' + path;
+                  const snippet = (lowText || '').replace(/\d+/g, '').replace(/\s+/g, ' ').trim().slice(0, 48);
+                  return 'x_other:' + path + ':' + snippet;
+                }
+
                 let stepRunning = false;
                 window.__blastXRunAutoStep = function() {
                   if (!window.__blastXAutoEnabled || stepRunning) return;
@@ -682,6 +702,15 @@ object XAutoSignupHelper {
                     const href = (window.location.href || '').toLowerCase();
                     const bodyText = (document.body ? (document.body.innerText || '') : '');
                     const lowText = bodyText.toLowerCase();
+                    try {
+                      const xKey = computeXPageKey(lowText, href);
+                      if (xKey && xKey !== lastReportedXPageKey) {
+                        lastReportedXPageKey = xKey;
+                        if (window.BlastAutoBridge && typeof window.BlastAutoBridge.reportXPageKey === 'function') {
+                          window.BlastAutoBridge.reportXPageKey(xKey);
+                        }
+                      }
+                    } catch (_) {}
 
                     if (lowText.includes('something went wrong') && lowText.includes('try reloading')) {
                       const retryBtn = findClickableByRegex(/^retry$|^reload$/i);

@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.http.SslError
 import android.os.Build
+import android.os.SystemClock
 import android.webkit.HttpAuthHandler
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -57,6 +58,7 @@ import com.example.data.model.XAccountEntity
 import com.example.data.model.defaultSaveColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -68,6 +70,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -200,6 +203,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewStore.updateXAutoForAll(TelegramAutomationBus.snapshot().xAutoEnabled)
         loadSavedSessions()
         observeTelegramAutomationBus()
+        startStuckPageWatchdog()
     }
 
     private fun observeTelegramAutomationBus() {
@@ -1842,6 +1846,163 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun startStuckPageWatchdog() {
+        viewModelScope.launch {
+            var lastIgSignature = ""
+            var lastIgChangedAt = 0L
+            var lastXSignature = ""
+            var lastXChangedAt = 0L
+
+            while (isActive) {
+                delay(STUCK_WATCHDOG_POLL_MS)
+                val now = SystemClock.elapsedRealtime()
+                val bus = TelegramAutomationBus.snapshot()
+                val sessions = _browserSessions.value
+
+                val autoBrowser = sessions.firstOrNull { it.autoEnabled }
+                val isIgWorking = bus.autoEnabled &&
+                    autoBrowser != null &&
+                    (bus.phase != AutomationPhase.IDLE || !autoBrowser.activeTab?.url.isNullOrBlank())
+
+                if (!isIgWorking || autoBrowser == null) {
+                    lastIgSignature = ""
+                    lastIgChangedAt = 0L
+                } else {
+                    val igSig = buildString {
+                        append(bus.cycleId).append('|')
+                        append(bus.phase.name).append('|')
+                        append(bus.igUser).append('|')
+                        append(bus.igEmail).append('|')
+                        append(bus.igOtp).append('|')
+                        append(bus.igLastFilledOtp).append('|')
+                        append(bus.capturedCookies.isNotBlank()).append('|')
+                        append(autoBrowser.activeTab?.url.orEmpty().trim()).append('|')
+                        append(TelegramAutomationBus.getReportedIgPageKey(autoBrowser.id))
+                    }
+                    if (igSig != lastIgSignature) {
+                        lastIgSignature = igSig
+                        lastIgChangedAt = now
+                    } else if (!isFinishingChainStep &&
+                        lastIgChangedAt > 0L &&
+                        (now - lastIgChangedAt) > STUCK_PAGE_TIMEOUT_MS
+                    ) {
+                        lastIgChangedAt = now
+                        restartAutoFromBeginningAfterStuck(autoBrowser.id)
+                    }
+                }
+
+                val isXWorking = bus.xAutoEnabled && bus.xPhase != XAutomationPhase.IDLE
+                if (!isXWorking) {
+                    lastXSignature = ""
+                    lastXChangedAt = 0L
+                } else {
+                    val boundId = TelegramAutomationBus.getBoundXBrowserId()
+                    val xBrowser = boundId.takeIf { it.isNotBlank() }?.let { id ->
+                        sessions.firstOrNull { it.id == id }
+                    }
+                    val xSig = buildString {
+                        append(bus.xCycleId).append('|')
+                        append(bus.xPhase.name).append('|')
+                        append(bus.xUsername).append('|')
+                        append(bus.xPassword).append('|')
+                        append(bus.xEmail).append('|')
+                        append(bus.xSignupOtp).append('|')
+                        append(bus.x2faOtp).append('|')
+                        append(bus.xLastFilledSignupOtp).append('|')
+                        append(bus.xLastFilled2faOtp).append('|')
+                        append(bus.x2faKey).append('|')
+                        append(bus.x2faOtpRetryNonce).append('|')
+                        append(bus.x2faConfirmed).append('|')
+                        append(xBrowser?.activeTab?.url.orEmpty().trim()).append('|')
+                        append(if (boundId.isNotBlank()) TelegramAutomationBus.getReportedXPageKey(boundId) else "")
+                    }
+                    if (xSig != lastXSignature) {
+                        lastXSignature = xSig
+                        lastXChangedAt = now
+                    } else if (!isFinishingXChainStep &&
+                        lastXChangedAt > 0L &&
+                        (now - lastXChangedAt) > STUCK_PAGE_TIMEOUT_MS
+                    ) {
+                        lastXChangedAt = now
+                        restartXAutoFromBeginningAfterStuck(boundId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restartAutoFromBeginningAfterStuck(browserId: String) {
+        if (isFinishingChainStep) return
+        val curSnap = TelegramAutomationBus.snapshot()
+        if (!curSnap.autoEnabled) return
+        isFinishingChainStep = true
+        viewModelScope.launch {
+            try {
+                if (_activeBrowserId.value != browserId) {
+                    switchBrowser(browserId)
+                }
+                clearSpecificBrowserOnly(browserId)
+                lastPreparedCycleId = -1L
+                lastHandledSignupCycleId = -1L
+                lastHandledOtpCycleKey = ""
+                TelegramAutomationBus.resetForNextAttempt(
+                    getApplication(),
+                    "Stuck over 2m — restarting from beginning"
+                )
+                _events.tryEmit(
+                    BrowserActionEvent.Message(
+                        "Auto stuck over 2m — restarting from beginning",
+                        isError = true
+                    )
+                )
+                if (!TelegramAutomationBus.isTelegramOpen()) {
+                    _events.tryEmit(BrowserActionEvent.OpenTelegramVault("#@Taskl1_bot", popupMode = true))
+                }
+            } finally {
+                isFinishingChainStep = false
+            }
+        }
+    }
+
+    private fun restartXAutoFromBeginningAfterStuck(boundBrowserId: String) {
+        if (isFinishingXChainStep) return
+        val curSnap = TelegramAutomationBus.snapshot()
+        if (!curSnap.xAutoEnabled) return
+        isFinishingXChainStep = true
+        viewModelScope.launch {
+            try {
+                if (boundBrowserId.isNotBlank() && _browserSessions.value.any { it.id == boundBrowserId }) {
+                    if (_browserSessions.value.size > 1) {
+                        closeBrowser(boundBrowserId)
+                    } else {
+                        clearSpecificBrowserOnly(boundBrowserId)
+                    }
+                }
+                val resetState = TelegramAutomationBus.resetXFlow(
+                    getApplication(),
+                    "Stuck over 2m — restarting xAuto from beginning"
+                )
+                lastResetXCycleId = resetState.xCycleId
+                lastPreparedXCycleId = -1L
+                lastHandledXSignupOtpKey = ""
+                lastHandledX2faOtpKey = ""
+                _events.tryEmit(
+                    BrowserActionEvent.Message(
+                        "xAuto stuck over 2m — restarting from beginning",
+                        isError = true
+                    )
+                )
+                if (!TelegramAutomationBus.isTelegramOpen()) {
+                    _events.tryEmit(
+                        BrowserActionEvent.OpenTelegramVault("#@Master_MIne_Income_1BOT", popupMode = true)
+                    )
+                }
+            } finally {
+                isFinishingXChainStep = false
+            }
+        }
+    }
+
     fun onSignupCompletedCandidateFromBridge(browserId: String) {
         val browser = _browserSessions.value.firstOrNull { it.id == browserId } ?: return
         if (!browser.autoEnabled || isFinishingChainStep) return
@@ -3217,5 +3378,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tunnelManagers.values.forEach { it.stopTunnel() }
         tunnelManagers.clear()
         webViewStore.releaseAll()
+    }
+
+    private companion object {
+        const val STUCK_PAGE_TIMEOUT_MS = 120_000L
+        const val STUCK_WATCHDOG_POLL_MS = 2_000L
     }
 }

@@ -86,6 +86,7 @@ object InstagramAutoSignupHelper {
                 let desktopBday = null;
                 let desktopSignupSubmittedAt = 0;
                 let desktopDateInFlight = false;
+                let lastReportedIgPageKey = '';
 
                 const BD_NAMES = [
                   "Tahmid Hasan", "Nusrat Jahan", "Tanvir Ahmed", "Farhana Akter",
@@ -2162,12 +2163,54 @@ object InstagramAutoSignupHelper {
                   }
                 }
 
+                function computeIgPageKey(pageText, fullBodyLower) {
+                  const path = (location.pathname || '').toLowerCase();
+                  const txt = pageText || fullBodyLower || '';
+                  const lowerAll = fullBodyLower || txt;
+                  if (/confirm you['’]?re human|continue you['’]?re human|you['’]?re human|help us confirm|confirm your identity|confirm you['’]?re not a robot|captcha|security check|suspended your account|account has been disabled|we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again|confirmation code you entered is invalid or has expired/i.test(lowerAll)) {
+                    return 'human_or_err:' + path;
+                  }
+                  if (txt.indexOf('create a username') !== -1) return 'username:' + path;
+                  if (txt.indexOf("what's your name") !== -1) return 'name:' + path;
+                  if (txt.indexOf("what's your birthday") !== -1 || txt.indexOf('add your birthday') !== -1) return 'birthday:' + path;
+                  if (txt.indexOf('create a password') !== -1) return 'password:' + path;
+                  const otpInput = window.__blastDesktopMode ? findDesktopOtpInput() : findOtpInputStrict();
+                  if (txt.indexOf('enter the confirmation code') !== -1 || txt.indexOf('enter confirmation code') !== -1 || txt.indexOf('enter the 6-digit code') !== -1 || !!otpInput) {
+                    return 'otp:' + path;
+                  }
+                  if (txt.indexOf("what's your email") !== -1 || txt.indexOf('enter your email') !== -1) return 'email:' + path;
+                  if (txt.indexOf("what's your mobile number") !== -1 || txt.indexOf('enter your mobile number') !== -1) return 'mobile:' + path;
+                  if (lowerAll.indexOf('agree to instagram') !== -1 || lowerAll.indexOf('by tapping i agree') !== -1 || (!window.__blastDesktopMode && !!findAgreeButtonMobile())) {
+                    return 'agree:' + path;
+                  }
+                  if (lowerAll.indexOf('save your login info') !== -1 || lowerAll.indexOf('save login info') !== -1) return 'post_save_login:' + path;
+                  if (lowerAll.indexOf('connect to facebook') !== -1 || lowerAll.indexOf('find friends to follow') !== -1) return 'post_connect_fb:' + path;
+                  if (window.__blastDesktopMode) {
+                    const dInputs = getDesktopInputs();
+                    if (dInputs.some(function(el) { return (el.type || '').toLowerCase() === 'password'; }) && dInputs.length >= 3) {
+                      return 'desktop_signup:' + path;
+                    }
+                  }
+                  const snippet = txt.replace(/\d+/g, '').replace(/\s+/g, ' ').trim().slice(0, 48);
+                  return 'other:' + path + ':' + snippet;
+                }
+
                 function runStep() {
                   if (!window.__blastAutoSignupEnabled) return;
                   if (location.hostname.toLowerCase().indexOf('instagram.com') === -1) return;
 
                   const fullBodyLower = normalizeText(document.body ? document.body.innerText : '');
                   if (!fullBodyLower) return;
+                  const pageText = detectActiveScreenText() || fullBodyLower;
+                  try {
+                    const igKey = computeIgPageKey(pageText, fullBodyLower);
+                    if (igKey && igKey !== lastReportedIgPageKey) {
+                      lastReportedIgPageKey = igKey;
+                      if (window.BlastAutoBridge && typeof window.BlastAutoBridge.reportIgPageKey === 'function') {
+                        window.BlastAutoBridge.reportIgPageKey(igKey);
+                      }
+                    }
+                  } catch (_) {}
                   if (checkChainOutcomes(fullBodyLower)) return;
 
                   if (window.__blastDesktopMode) {
@@ -2181,7 +2224,6 @@ object InstagramAutoSignupHelper {
                     }
                   }
 
-                  const pageText = detectActiveScreenText() || fullBodyLower;
                   if (!pageText) return;
 
                   let screenHandled = false;

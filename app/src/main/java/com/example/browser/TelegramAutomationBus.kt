@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AutomationPhase {
     IDLE,
@@ -123,6 +124,33 @@ object TelegramAutomationBus {
     @Volatile
     private var boundXBrowserId: String = ""
 
+    private val reportedIgPageKeys = ConcurrentHashMap<String, String>()
+    private val reportedXPageKeys = ConcurrentHashMap<String, String>()
+
+    fun reportIgPageKey(browserId: String, key: String) {
+        if (browserId.isBlank() || key.isBlank()) return
+        reportedIgPageKeys[browserId] = key
+    }
+
+    fun getReportedIgPageKey(browserId: String): String =
+        if (browserId.isBlank()) "" else reportedIgPageKeys[browserId].orEmpty()
+
+    fun clearReportedIgPageKey(browserId: String = "") {
+        if (browserId.isBlank()) reportedIgPageKeys.clear() else reportedIgPageKeys.remove(browserId)
+    }
+
+    fun reportXPageKey(browserId: String, key: String) {
+        if (browserId.isBlank() || key.isBlank()) return
+        reportedXPageKeys[browserId] = key
+    }
+
+    fun getReportedXPageKey(browserId: String): String =
+        if (browserId.isBlank()) "" else reportedXPageKeys[browserId].orEmpty()
+
+    fun clearReportedXPageKey(browserId: String = "") {
+        if (browserId.isBlank()) reportedXPageKeys.clear() else reportedXPageKeys.remove(browserId)
+    }
+
     fun setTelegramOpen(open: Boolean) {
         telegramWindowVisible = open
     }
@@ -193,6 +221,7 @@ object TelegramAutomationBus {
                     statusMessage = "Auto enabled"
                 )
             } else {
+                reportedIgPageKeys.clear()
                 _state.value.copy(
                     autoEnabled = false,
                     phase = AutomationPhase.IDLE,
@@ -337,6 +366,7 @@ object TelegramAutomationBus {
             val cur = _state.value
             val keepAuto = cur.autoEnabled
             val nextCycle = cur.cycleId + 1L
+            reportedIgPageKeys.clear()
             persistBlockedOtps(context, "[]")
             val next = cur.copy(
                 autoEnabled = keepAuto,
@@ -361,6 +391,7 @@ object TelegramAutomationBus {
             val cur = _state.value
             val keepAuto = cur.autoEnabled
             val nextCycle = cur.cycleId + 1L
+            reportedIgPageKeys.clear()
             persistBlockedOtps(context, "[]")
             val next = cur.copy(
                 autoEnabled = keepAuto,
@@ -394,6 +425,7 @@ object TelegramAutomationBus {
 
             val cur = _state.value
             clearBoundXBrowserLocked()
+            reportedXPageKeys.clear()
             val next = if (enabled) {
                 cur.copy(
                     autoEnabled = false,
@@ -705,6 +737,7 @@ object TelegramAutomationBus {
             val nextCycle = cur.xCycleId + 1L
             persistXBlockedOtps(context, "[]")
             clearBoundXBrowserLocked()
+            reportedXPageKeys.clear()
             val next = cur.copy(
                 xAutoEnabled = keepX,
                 xPhase = if (keepX) XAutomationPhase.WAIT_MMX_CREDS else XAutomationPhase.IDLE,
@@ -738,6 +771,7 @@ object TelegramAutomationBus {
             val nextCycle = cur.xCycleId + 1L
             persistXBlockedOtps(context, "[]")
             clearBoundXBrowserLocked()
+            reportedXPageKeys.clear()
             val next = cur.copy(
                 xAutoEnabled = keepX,
                 xPhase = if (keepX) XAutomationPhase.WAIT_MMX_CREDS else XAutomationPhase.IDLE,

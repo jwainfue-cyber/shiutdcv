@@ -455,6 +455,12 @@ class WebViewStore(private val appContext: Context) {
             }
         }
 
+        @JavascriptInterface
+        fun reportIgPageKey(key: String) {
+            if (!holder.autoSignupEnabled) return
+            TelegramAutomationBus.reportIgPageKey(holder.browserId, key)
+        }
+
         // ==================== xAuto JS Bridge ====================
 
         private fun isActiveBoundXCycle(cycleId: Long = -1L): Boolean {
@@ -619,6 +625,12 @@ class WebViewStore(private val appContext: Context) {
                 holder.latestCallbacks?.onXCompletedAndSendToTelegram?.invoke(holder.browserId, targetCid)
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun reportXPageKey(key: String) {
+            if (!isActiveBoundXCycle()) return
+            TelegramAutomationBus.reportXPageKey(holder.browserId, key)
         }
         private fun captureWebViewRectBitmap(webView: WebView, rectSpec: String): Bitmap? {
             val parts = rectSpec.split(',')
