@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "UserAccess": {
+      "title": "UserAccess",
+      "description": "Tracks Google-authenticated user access, license activation server timestamp, duration, device binding, and admin block status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in Google user."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google profile."
+        },
+        "blocked": {
+          "type": "boolean",
+          "description": "Whether the admin has blocked this user from opening the app."
+        },
+        "blockedReason": {
+          "type": "string",
+          "description": "Optional reason note set by admin when blocking."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "SHA-256 hardware/package/install environment binding fingerprint."
+        },
+        "activeLicenseKey": {
+          "type": "string",
+          "description": "Currently or most recently redeemed license key code."
+        },
+        "licenseDurationDays": {
+          "type": "integer",
+          "description": "Duration in days (0 = none, 1 = 1 day, 7 = 7 days, 30 = 1 month)."
+        },
+        "licenseActivatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) when the license key was redeemed."
+        },
+        "lastSeenServerAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) updated on every check-in to prevent clock tampering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) when user first signed in."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) of last document update."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "blocked",
+        "deviceId",
+        "activeLicenseKey",
+        "licenseDurationDays",
+        "lastSeenServerAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LicenseKey": {
+      "title": "LicenseKey",
+      "description": "Single-use license key with fixed duration (1, 7, or 30 days) and redemption audit metadata.",
+      "type": "object",
+      "properties": {
+        "durationDays": {
+          "type": "integer",
+          "description": "Validity period in days (1, 7, or 30)."
+        },
+        "used": {
+          "type": "boolean",
+          "description": "Whether this key has already been redeemed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) when key was created."
+        },
+        "redeemedByUid": {
+          "type": "string",
+          "description": "UID of the user who redeemed this key."
+        },
+        "redeemedByEmail": {
+          "type": "string",
+          "description": "Email of the user who redeemed this key."
+        },
+        "redeemedDeviceId": {
+          "type": "string",
+          "description": "Device fingerprint bound when this key was redeemed."
+        },
+        "redeemedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp) when key was redeemed."
+        }
+      },
+      "required": [
+        "durationDays",
+        "used",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccess"
+      },
+      "description": "Per-user access, active license server timer, device binding, and block status."
+    },
+    "/license_keys/{keyId}": {
+      "schema": {
+        "$ref": "#/entities/LicenseKey"
+      },
+      "description": "Single-use license keys (1 day, 7 days, 30 days)."
+    }
+  }
+}

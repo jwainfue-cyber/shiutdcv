@@ -1,0 +1,242 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all reads/writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'mda800039@gmail.com';
+    }
+
+    // --- Pre-seeded 30 Single-Use License Keys (10 x 1-day, 10 x 7-day, 10 x 30-day) ---
+    function isPreset1DKey(keyId) {
+      return keyId in [
+        'MB1D-A7K2-9X4M', 'MB1D-B3N8-5Q2R', 'MB1D-C9P4-7W6T', 'MB1D-D5V1-3Y8L', 'MB1D-E2H6-8Z4J',
+        'MB1D-F4M9-2C7N', 'MB1D-G8R3-6K5P', 'MB1D-H1T7-4B9W', 'MB1D-J6W5-9D3V', 'MB1D-K9Z2-1F8X'
+      ];
+    }
+
+    function isPreset7DKey(keyId) {
+      return keyId in [
+        'MB7D-L4Q8-2M9C', 'MB7D-M7R3-6P5N', 'MB7D-N2T9-8V4K', 'MB7D-P5W1-3X7H', 'MB7D-Q8Y6-9B2J',
+        'MB7D-R3Z4-5D8L', 'MB7D-S6B7-1F3M', 'MB7D-T9C2-4G6P', 'MB7D-V1D5-7H9R', 'MB7D-W4F8-2J3T'
+      ];
+    }
+
+    function isPreset1MKey(keyId) {
+      return keyId in [
+        'MB1M-X7G3-5K9V', 'MB1M-Y2H6-8L4W', 'MB1M-Z5J9-3M7X', 'MB1M-A8K1-6N2Y', 'MB1M-B3L4-9P5Z',
+        'MB1M-C6M7-2Q8A', 'MB1M-D9N2-4R1B', 'MB1M-E1P5-7S6C', 'MB1M-F4Q8-1T3D', 'MB1M-G7R1-9V4E'
+      ];
+    }
+
+    function expectedPresetDuration(keyId) {
+      return isPreset1DKey(keyId) ? 1 : (isPreset7DKey(keyId) ? 7 : (isPreset1MKey(keyId) ? 30 : 0));
+    }
+
+    function isCallerUnblocked() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.blocked == false;
+    }
+
+    function isExistingLicenseExpired() {
+      return existing().licenseDurationDays == 0 ||
+             !('licenseActivatedAt' in existing()) ||
+             request.time >= existing().licenseActivatedAt + duration.value(existing().licenseDurationDays, 'd');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccess(data) {
+      return data.keys().hasAll([
+               'userId', 'email', 'displayName', 'blocked', 'deviceId',
+               'activeLicenseKey', 'licenseDurationDays', 'lastSeenServerAt',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'displayName', 'blocked', 'blockedReason', 'deviceId',
+               'activeLicenseKey', 'licenseDurationDays', 'licenseActivatedAt',
+               'lastSeenServerAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+             data.displayName is string && data.displayName.size() <= 100 &&
+             data.blocked is bool &&
+             (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 200)) &&
+             data.deviceId is string && data.deviceId.size() <= 128 &&
+             data.activeLicenseKey is string && data.activeLicenseKey.size() <= 64 &&
+             data.licenseDurationDays in [0, 1, 7, 30] &&
+             (
+               (data.licenseDurationDays == 0 && !('licenseActivatedAt' in data)) ||
+               (data.licenseDurationDays in [1, 7, 30] && data.licenseActivatedAt is timestamp && data.licenseActivatedAt <= request.time)
+             ) &&
+             data.lastSeenServerAt is timestamp && data.lastSeenServerAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLicenseKey(data) {
+      return data.keys().hasAll(['durationDays', 'used', 'createdAt']) &&
+             data.keys().hasOnly([
+               'durationDays', 'used', 'createdAt',
+               'redeemedByUid', 'redeemedByEmail', 'redeemedDeviceId', 'redeemedAt'
+             ]) &&
+             data.durationDays in [1, 7, 30] &&
+             data.used is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (
+               (!data.used &&
+                !('redeemedByUid' in data) &&
+                !('redeemedByEmail' in data) &&
+                !('redeemedDeviceId' in data) &&
+                !('redeemedAt' in data)) ||
+               (data.used &&
+                data.redeemedByUid is string && data.redeemedByUid.size() >= 1 && data.redeemedByUid.size() <= 128 &&
+                (!('redeemedByEmail' in data) || (data.redeemedByEmail is string && data.redeemedByEmail.size() <= 254)) &&
+                data.redeemedDeviceId is string && data.redeemedDeviceId.size() >= 16 && data.redeemedDeviceId.size() <= 128 &&
+                data.redeemedAt is timestamp && data.redeemedAt <= request.time)
+             );
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isAdmin() || (isSignedIn() && isValidId(userId) && request.auth.uid == userId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserAccess(incoming()) && (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == userId &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().blocked == false &&
+                           !('blockedReason' in incoming()) &&
+                           incoming().deviceId.size() >= 16 &&
+                           incoming().activeLicenseKey == '' &&
+                           incoming().licenseDurationDays == 0
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserAccess(incoming()) && (
+                         // Tier 1: Admin full user control (block/unblock, device reset, license override)
+                         (
+                           isAdmin() &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt
+                         ) ||
+                         // Tier 2A: User Heartbeat / Server Time Sync (cannot change blocked, deviceId, or license fields)
+                         (
+                           request.auth.uid == userId &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().blocked == existing().blocked &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenServerAt', 'updatedAt', 'displayName', 'email'])
+                         ) ||
+                         // Tier 2B: Bind device ONLY if Admin explicitly cleared deviceId
+                         (
+                           request.auth.uid == userId &&
+                           existing().blocked == false &&
+                           existing().deviceId == '' &&
+                           incoming().deviceId.size() >= 16 &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().blocked == existing().blocked &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'lastSeenServerAt', 'updatedAt'])
+                         ) ||
+                         // Tier 2C: Atomic License Key Activation (only if unblocked AND no active unexpired license)
+                         (
+                           request.auth.uid == userId &&
+                           existing().blocked == false &&
+                           incoming().blocked == false &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           isExistingLicenseExpired() &&
+                           incoming().deviceId.size() >= 16 &&
+                           incoming().activeLicenseKey.size() >= 6 &&
+                           incoming().licenseDurationDays in [1, 7, 30] &&
+                           isValidId(incoming().activeLicenseKey) &&
+                           getAfter(/databases/$(database)/documents/license_keys/$(incoming().activeLicenseKey)).data.used == true &&
+                           getAfter(/databases/$(database)/documents/license_keys/$(incoming().activeLicenseKey)).data.redeemedByUid == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/license_keys/$(incoming().activeLicenseKey)).data.durationDays == incoming().licenseDurationDays &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'activeLicenseKey', 'licenseDurationDays', 'licenseActivatedAt',
+                             'deviceId', 'lastSeenServerAt', 'updatedAt', 'email', 'displayName'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Collection: /license_keys/{keyId} ---
+    match /license_keys/{keyId} {
+      // Single-doc get allowed for exact key lookup during redemption; listing all keys is Admin-only
+      allow get: if isAdmin() || (isSignedIn() && isValidId(keyId));
+      allow list: if isAdmin();
+
+      // Create: Admin can create any key; non-blocked user can atomically claim an unseeded preset key once
+      allow create: if isSignedIn() &&
+                       isValidId(keyId) &&
+                       isValidLicenseKey(incoming()) && (
+                         isAdmin() ||
+                         (
+                           expectedPresetDuration(keyId) > 0 &&
+                           incoming().durationDays == expectedPresetDuration(keyId) &&
+                           incoming().used == true &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           isCallerUnblocked() &&
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.activeLicenseKey == keyId
+                         )
+                       );
+
+      // Update: Admin can manage keys; unblocked user can atomically redeem an UNUSED key once
+      allow update: if isSignedIn() &&
+                       isValidId(keyId) &&
+                       isValidLicenseKey(incoming()) && (
+                         (
+                           isAdmin() &&
+                           incoming().createdAt == existing().createdAt
+                         ) ||
+                         (
+                           existing().used == false &&
+                           incoming().used == true &&
+                           incoming().durationDays == existing().durationDays &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           isCallerUnblocked() &&
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.activeLicenseKey == keyId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'used', 'redeemedByUid', 'redeemedByEmail', 'redeemedDeviceId', 'redeemedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(keyId);
+    }
+  }
+}
