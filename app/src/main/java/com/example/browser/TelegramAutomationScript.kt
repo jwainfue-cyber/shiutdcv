@@ -323,7 +323,7 @@ object TelegramAutomationScript {
                     if (!isRealTelegramButton(el)) return false;
                     if (!isInRecentBubblesOrKeyboard(el, 3)) return false;
                     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    return /return to main menu|main menu|menu/i.test(text);
+                    return /return to main menu|main menu|^menu$/i.test(text);
                   });
                   if (matches.length === 0) return null;
                   matches.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
@@ -403,7 +403,7 @@ object TelegramAutomationScript {
                   const elements = document.querySelectorAll('button, div[role="button"], .reply-markup-button');
                   const matches = [...elements].filter(el => {
                     if (!isRealTelegramButton(el)) return false;
-                    if (!isInRecentBubblesOrKeyboard(el, 3)) return false;
+                    if (!isInRecentBubblesOrKeyboard(el, 2)) return false;
                     const text = (el.innerText || el.textContent || '').trim();
                     return /Create Inst \(2FA\)/i.test(text);
                   });
@@ -450,10 +450,12 @@ object TelegramAutomationScript {
 
                   const filterStartButtons = list => [...new Set(list)].filter(el => {
                     if (!isRealTelegramButton(el)) return false;
-                    if (!isInRecentBubblesOrKeyboard(el, 3)) return false;
-                    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (!text || text.startsWith('/') || /\/start/i.test(text)) return false;
-                    return text === 'Start' || /^Start$/i.test(text) || /^(?!\/)\S*\s*Start$/i.test(text);
+                    if (!isInRecentBubblesOrKeyboard(el, 5)) return false;
+                    const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    const emojiText = getButtonTextWithEmoji(el);
+                    const text = rawText || emojiText;
+                    if (!text || text.startsWith('/') || /\/start/i.test(text) || /\/start/i.test(emojiText)) return false;
+                    return text === 'Start' || /^Start$/i.test(text) || /^(?!\/)(?:[^\s\/]{1,6}\s*)?Start$/i.test(text) || /^(?!\/)(?:[^\s\/]{1,6}\s*)?Start$/i.test(emojiText);
                   });
 
                   let matches = filterStartButtons(inlineElements);
@@ -469,8 +471,8 @@ object TelegramAutomationScript {
                   const elements = document.querySelectorAll('button, div[role="button"], .reply-markup-button');
                   const matches = [...elements].filter(el => {
                     if (!isRealTelegramButton(el)) return false;
-                    if (!isInRecentBubblesOrKeyboard(el, 3)) return false;
-                    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!isInRecentBubblesOrKeyboard(el, 5)) return false;
+                    const text = ((el.innerText || el.textContent || '') + ' ' + getButtonTextWithEmoji(el)).replace(/\s+/g, ' ').trim();
                     return /Get\s*code/i.test(text);
                   });
                   if (matches.length === 0) return null;
@@ -492,7 +494,9 @@ object TelegramAutomationScript {
 
                 function parseRateLimitWaitSeconds(text) {
                   if (!text) return 0;
-                  const m = String(text).match(/(?:making\s+requests\s+too\s+often|too\s+often|rate\s*limit|please\s+wait)[^0-9]{0,30}(\d+)\s*(?:sec|secs|second|seconds|s\b)/i);
+                  const s = String(text);
+                  const m = s.match(/(?:making\s+requests\s+too\s+often|too\s+often|rate\s*limit|please\s+wait)[^0-9]{0,40}(\d+)\s*(?:sec|secs|second|seconds|s\b)/i)
+                    || s.match(/wait\s*(\d+)\s*(?:sec|secs|second|seconds|s\b)/i);
                   if (!m || !m[1]) return 0;
                   const sec = parseInt(m[1], 10);
                   return (!isNaN(sec) && sec > 0 && sec <= 120) ? sec : 0;
@@ -563,6 +567,12 @@ object TelegramAutomationScript {
                   for (let i = 0; i < maxSearch; i++) {
                     if (!isAutoActive(myToken)) return false;
                     if (isCancelReturnTaskStep && isConfirmedFn()) return true;
+                    const activeChatTxt = getActiveChatContainer()?.innerText || '';
+                    if (isCancelReturnTaskStep && activeChatTxt.includes('Updating')) {
+                      noBtnSince = Date.now();
+                      await sleep(pollDelay);
+                      continue;
+                    }
                     if (isCancelReturnTaskStep && hasAnyCancelReturnOrTaskButton()) {
                       noBtnSince = Date.now();
                       if (!findTasksButton()) {
@@ -574,7 +584,7 @@ object TelegramAutomationScript {
 
                     if (isCancelReturnTaskStep && !slashStartSent) {
                       ensureReplyKeyboardVisibleIfCollapsed();
-                      if (!hasAnyCancelReturnOrTaskBtn()) {
+                      if (!hasAnyCancelReturnOrTaskButton()) {
                         const now = Date.now();
                         const noBtnElapsed = now - noBtnSince;
                         const sinceCancelReturn = lastCancelReturnActionAt > 0 ? (now - lastCancelReturnActionAt) : 99999;
@@ -622,7 +632,7 @@ object TelegramAutomationScript {
                     await waitForMessageDelivery(5000, myToken);
                     if (!isAutoActive(myToken)) return false;
 
-                    const waitChecks = isFinalStartStep ? 15 : 20;
+                    const waitChecks = 20;
                     for (let w = 0; w < waitChecks; w++) {
                       await sleep(250);
                       if (!isAutoActive(myToken)) return false;
@@ -977,7 +987,7 @@ object TelegramAutomationScript {
                         () => isActiveChatMatching(paygoTerms) ? findCancelButton() : null,
                         () => {
                           if (!isActiveChatMatching(paygoTerms)) return false;
-                          if (findTasksButton() || findReturnToMainMenuButton() || findCookiesButtonPayGo() || findCreateInstButtonPayGo()) {
+                          if (findTasksButton() || findReturnToMainMenuButton()) {
                             return true;
                           }
                           return getChatSnapshotCount() !== snapBeforeCancel && !findCancelButton();
@@ -1091,6 +1101,7 @@ object TelegramAutomationScript {
                   let codeBtn = null;
                   for (let i = 0; i < 30; i++) {
                     if (!isAutoActive(myToken)) return;
+                    ensureReplyKeyboardVisibleIfCollapsed();
                     codeBtn = findGetCodeButton();
                     if (codeBtn && codeBtn.getClientRects().length > 0) {
                       break;
@@ -1109,13 +1120,21 @@ object TelegramAutomationScript {
                     await sleep(250);
                     getCodeClickedAt = Date.now();
                     logTg('Clicking Get code button once...', 'SUCCESS');
-                    codeBtn.click();
+                    tapTelegramButton(codeBtn, false);
                     if (window.AndroidTgBridge && typeof window.AndroidTgBridge.onGetCodeClicked === 'function') {
                       window.AndroidTgBridge.onGetCodeClicked();
                     }
                     await waitForMessageDelivery(6000, myToken);
                   } else {
                     logTg('Get code button not found; listening for new OTP...', 'WARN');
+                    const curBridge = readBridgeState();
+                    const activeTxtLower = (getActiveChatContainer()?.innerText || '').toLowerCase();
+                    if (Number(curBridge.igGetCodeClickedAtMs || 0) <= 0 &&
+                        (activeTxtLower.includes('searching for email') || activeTxtLower.includes('get code'))) {
+                      if (window.AndroidTgBridge && typeof window.AndroidTgBridge.onGetCodeClicked === 'function') {
+                        window.AndroidTgBridge.onGetCodeClicked();
+                      }
+                    }
                   }
 
                   for (let attempt = 0; attempt < 120; attempt++) {
@@ -1668,6 +1687,12 @@ object TelegramAutomationScript {
                   for (let i = 0; i < maxSearch; i++) {
                     if (!isXAutoActive(myToken)) return false;
                     if (isConfirmedFn()) return true;
+                    const activeChatTxt = getActiveChatContainer()?.innerText || '';
+                    if (isCancelReturnTaskStep && activeChatTxt.includes('Updating')) {
+                      noBtnSince = Date.now();
+                      await sleep(pollDelay);
+                      continue;
+                    }
                     if (isCancelReturnTaskStep && hasAnyCancelReturnOrTaskButton()) {
                       noBtnSince = Date.now();
                     }

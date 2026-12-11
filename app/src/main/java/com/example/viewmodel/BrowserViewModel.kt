@@ -1891,6 +1891,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         append(bus.igLastFilledOtp).append('|')
                         append(bus.capturedCookies.isNotBlank()).append('|')
                         append(bus.igEmailRefreshNonce).append('|')
+                        append(bus.igGetCodeClickedAtMs > 0L).append('|')
                         append(autoBrowser.activeTab?.url.orEmpty().trim()).append('|')
                         append(TelegramAutomationBus.getReportedIgPageKey(autoBrowser.id))
                     }
