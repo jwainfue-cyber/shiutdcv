@@ -592,6 +592,14 @@ class TelegramActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun onGetCodeClicked() {
+            val next = TelegramBridgeClient.markGetCodeClicked(this@TelegramActivity)
+            runOnUiThread {
+                bridgeState.value = next
+            }
+        }
+
+        @JavascriptInterface
         fun onOtpCaptured(otp: String, blockedOtpsJson: String) {
             val next = TelegramBridgeClient.saveOtp(this@TelegramActivity, otp, blockedOtpsJson)
             bridgeState.value = next

@@ -490,21 +490,109 @@ object TelegramAutomationScript {
                   return [...bodyText.matchAll(reLogin)].map(m => m[1].trim());
                 }
 
+                function parseRateLimitWaitSeconds(text) {
+                  if (!text) return 0;
+                  const m = String(text).match(/(?:making\s+requests\s+too\s+often|too\s+often|rate\s*limit|please\s+wait)[^0-9]{0,30}(\d+)\s*(?:sec|secs|second|seconds|s\b)/i);
+                  if (!m || !m[1]) return 0;
+                  const sec = parseInt(m[1], 10);
+                  return (!isNaN(sec) && sec > 0 && sec <= 120) ? sec : 0;
+                }
+
+                function getLastIncomingSnapKeyAndText() {
+                  const incoming = getActiveIncomingBubbles();
+                  if (incoming.length === 0) return { count: 0, lastKey: '', lastText: '' };
+                  const last = incoming[incoming.length - 1];
+                  const lastMid = last.getAttribute('data-mid') || last.dataset?.mid || last.querySelector('[data-mid]')?.getAttribute('data-mid') || '';
+                  const lastText = (last.innerText || last.textContent || '').replace(/\s+/g, ' ').trim();
+                  return { count: incoming.length, lastKey: lastMid, lastText: lastText };
+                }
+
+                function detectFreshRateLimitWaitSec(prevSnap) {
+                  const incoming = getActiveIncomingBubbles();
+                  if (incoming.length === 0) return 0;
+                  let newBubbles = [];
+                  if (prevSnap && prevSnap.lastKey) {
+                    const idx = incoming.findIndex(b => {
+                      const m = b.getAttribute('data-mid') || b.dataset?.mid || b.querySelector('[data-mid]')?.getAttribute('data-mid') || '';
+                      return m && m === prevSnap.lastKey;
+                    });
+                    if (idx !== -1) {
+                      newBubbles = incoming.slice(idx + 1);
+                    }
+                  }
+                  if (newBubbles.length === 0 && incoming.length > (prevSnap ? prevSnap.count : 0)) {
+                    newBubbles = incoming.slice(prevSnap ? prevSnap.count : 0);
+                  }
+                  if (newBubbles.length === 0 && incoming.length > 0 && prevSnap) {
+                    const last = incoming[incoming.length - 1];
+                    const lastTxt = (last.innerText || last.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (lastTxt && lastTxt !== prevSnap.lastText) {
+                      newBubbles = [last];
+                    }
+                  }
+                  for (let i = newBubbles.length - 1; i >= 0; i--) {
+                    const txt = (newBubbles[i].innerText || newBubbles[i].textContent || '').replace(/\s+/g, ' ').trim();
+                    if (/making\s+requests\s+too\s+often|too\s+often|please\s+wait\s+\d+\s*sec/i.test(txt)) {
+                      const sec = parseRateLimitWaitSeconds(txt);
+                      if (sec > 0) return sec;
+                    }
+                  }
+                  return 0;
+                }
+
+                function hasAnyCancelReturnOrTaskButton() {
+                  return !!findTasksButton() || !!findReturnToMainMenuButton() || !!findCancelButton();
+                }
+
                 async function executeStepWithVerify(stepName, findBtnFn, isConfirmedFn, fastPoll, myToken) {
                   logTg('Searching: ' + stepName);
                   const pollDelay = fastPoll ? 80 : 400;
                   const maxSearch = fastPoll ? 150 : 180;
                   const isFinalStartStep = /Final Start button/i.test(stepName);
+                  const isCancelReturnTaskStep = /Tasks \/ Cancel|Cancel previous task/i.test(stepName);
 
                   let btn = null;
+                  let slashStartSent = false;
+                  let noBtnSince = Date.now();
+                  let lastCancelReturnActionAt = 0;
+
+                  if (isCancelReturnTaskStep) {
+                    ensureReplyKeyboardVisibleIfCollapsed();
+                  }
+
                   for (let i = 0; i < maxSearch; i++) {
                     if (!isAutoActive(myToken)) return false;
+                    if (isCancelReturnTaskStep && isConfirmedFn()) return true;
+                    if (isCancelReturnTaskStep && hasAnyCancelReturnOrTaskButton()) {
+                      noBtnSince = Date.now();
+                      if (!findTasksButton()) {
+                        lastCancelReturnActionAt = Date.now();
+                      }
+                    }
                     btn = findBtnFn();
                     if (btn) break;
+
+                    if (isCancelReturnTaskStep && !slashStartSent) {
+                      ensureReplyKeyboardVisibleIfCollapsed();
+                      if (!hasAnyCancelReturnOrTaskBtn()) {
+                        const now = Date.now();
+                        const noBtnElapsed = now - noBtnSince;
+                        const sinceCancelReturn = lastCancelReturnActionAt > 0 ? (now - lastCancelReturnActionAt) : 99999;
+                        if (noBtnElapsed >= 2000 && sinceCancelReturn >= 4000) {
+                          slashStartSent = true;
+                          logTg(stepName + ': no Cancel/Return/Task button after 2s -> sending /start...', 'WARN');
+                          await sendTextRobustF2('/start', myToken);
+                          await waitForMessageDelivery(4000, myToken);
+                          noBtnSince = Date.now();
+                          continue;
+                        }
+                      }
+                    }
                     await sleep(pollDelay);
                   }
 
                   if (!btn) {
+                    if (isConfirmedFn()) return true;
                     logTg(stepName + ' not found.', 'ERROR');
                     return false;
                   }
@@ -526,6 +614,7 @@ object TelegramAutomationScript {
                     }
 
                     const beforeSnap = getChatSnapshotCount();
+                    const incomingSnapBeforeClick = isFinalStartStep ? getLastIncomingSnapKeyAndText() : null;
                     const clickTarget = btn.closest('button, .reply-markup-button') || btn;
                     if (isFinalStartStep) startButtonClicked = true;
                     clickTarget.click();
@@ -540,6 +629,22 @@ object TelegramAutomationScript {
                       if (isConfirmedFn()) {
                         logTg(stepName + ' confirmed!', 'SUCCESS');
                         return true;
+                      }
+                      if (isFinalStartStep && incomingSnapBeforeClick) {
+                        const rateWaitSec = detectFreshRateLimitWaitSec(incomingSnapBeforeClick);
+                        if (rateWaitSec > 0) {
+                          logTg(stepName + ': rate limit (' + rateWaitSec + 's) -> waiting ' + rateWaitSec + 's to re-click Start button...', 'WARN');
+                          const waitUntil = Date.now() + (rateWaitSec * 1000) + 350;
+                          while (Date.now() < waitUntil) {
+                            if (!isAutoActive(myToken)) return false;
+                            if (isConfirmedFn()) {
+                              logTg(stepName + ' confirmed!', 'SUCCESS');
+                              return true;
+                            }
+                            await sleep(250);
+                          }
+                          break;
+                        }
                       }
                     }
 
@@ -1005,6 +1110,9 @@ object TelegramAutomationScript {
                     getCodeClickedAt = Date.now();
                     logTg('Clicking Get code button once...', 'SUCCESS');
                     codeBtn.click();
+                    if (window.AndroidTgBridge && typeof window.AndroidTgBridge.onGetCodeClicked === 'function') {
+                      window.AndroidTgBridge.onGetCodeClicked();
+                    }
                     await waitForMessageDelivery(6000, myToken);
                   } else {
                     logTg('Get code button not found; listening for new OTP...', 'WARN');
@@ -1551,17 +1659,35 @@ object TelegramAutomationScript {
                   logTg('xAuto searching: ' + stepName);
                   const pollDelay = fastPoll ? 100 : 350;
                   const maxSearch = fastPoll ? 120 : 120;
+                  const isFinalStartStep = /Final Start/i.test(stepName);
+                  const isCancelReturnTaskStep = /Tasks \/ Cancel/i.test(stepName);
 
                   let btn = null;
+                  let slashStartSent = false;
+                  let noBtnSince = Date.now();
                   for (let i = 0; i < maxSearch; i++) {
                     if (!isXAutoActive(myToken)) return false;
                     if (isConfirmedFn()) return true;
+                    if (isCancelReturnTaskStep && hasAnyCancelReturnOrTaskButton()) {
+                      noBtnSince = Date.now();
+                    }
                     btn = findBtnFn();
                     if (btn) break;
                     ensureReplyKeyboardVisibleIfCollapsed();
+                    if (isCancelReturnTaskStep && !slashStartSent && !hasAnyCancelReturnOrTaskButton()) {
+                      if ((Date.now() - noBtnSince) >= 2000) {
+                        slashStartSent = true;
+                        logTg('xAuto ' + stepName + ': no Cancel/Return/Task button after 2s -> sending /start...', 'WARN');
+                        await sendTextRobustF2('/start', myToken);
+                        await waitForMessageDelivery(4000, myToken);
+                        noBtnSince = Date.now();
+                        continue;
+                      }
+                    }
                     await sleep(pollDelay);
                   }
                   if (!btn) {
+                    if (isConfirmedFn()) return true;
                     logTg('xAuto ' + stepName + ' not found.', 'ERROR');
                     return false;
                   }
@@ -1578,6 +1704,7 @@ object TelegramAutomationScript {
                       continue;
                     }
                     await sleep(120);
+                    const incomingSnapBeforeClick = isFinalStartStep ? getLastIncomingSnapKeyAndText() : null;
                     tapTelegramButton(btn, attempt % 3 === 0);
                     await waitForMessageDelivery(4500, myToken);
                     for (let w = 0; w < 18; w++) {
@@ -1586,6 +1713,22 @@ object TelegramAutomationScript {
                       if (isConfirmedFn()) {
                         logTg('xAuto ' + stepName + ' confirmed!', 'SUCCESS');
                         return true;
+                      }
+                      if (isFinalStartStep && incomingSnapBeforeClick) {
+                        const rateWaitSec = detectFreshRateLimitWaitSec(incomingSnapBeforeClick);
+                        if (rateWaitSec > 0) {
+                          logTg('xAuto ' + stepName + ': rate limit (' + rateWaitSec + 's) -> waiting ' + rateWaitSec + 's to re-click Start button...', 'WARN');
+                          const waitUntil = Date.now() + (rateWaitSec * 1000) + 350;
+                          while (Date.now() < waitUntil) {
+                            if (!isXAutoActive(myToken)) return false;
+                            if (isConfirmedFn()) {
+                              logTg('xAuto ' + stepName + ' confirmed!', 'SUCCESS');
+                              return true;
+                            }
+                            await sleep(250);
+                          }
+                          break;
+                        }
                       }
                     }
                   }

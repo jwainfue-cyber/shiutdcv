@@ -44,6 +44,7 @@ data class AutomationBridgeState(
     val capturedCookies: String = "",
     val statusMessage: String = "",
     val igEmailRefreshNonce: Long = 0L,
+    val igGetCodeClickedAtMs: Long = 0L,
     val xAutoEnabled: Boolean = false,
     val xPhase: XAutomationPhase = XAutomationPhase.IDLE,
     val xCycleId: Long = 0L,
@@ -76,6 +77,7 @@ data class AutomationBridgeState(
             put("capturedCookies", capturedCookies)
             put("statusMessage", statusMessage)
             put("igEmailRefreshNonce", igEmailRefreshNonce)
+            put("igGetCodeClickedAtMs", igGetCodeClickedAtMs)
             put("xAutoEnabled", xAutoEnabled)
             put("xPhase", xPhase.name)
             put("xCycleId", xCycleId)
@@ -233,6 +235,7 @@ object TelegramAutomationBus {
                     igOtp = "",
                     igLastFilledOtp = "",
                     capturedCookies = "",
+                    igGetCodeClickedAtMs = 0L,
                     statusMessage = "Auto disabled"
                 )
             }
@@ -254,6 +257,7 @@ object TelegramAutomationBus {
                 igBlockedOtpsJson = "[]",
                 igLastFilledOtp = "",
                 capturedCookies = "",
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = "Starting Taskl1 chain..."
             )
             persistBlockedOtps(context, "[]")
@@ -289,6 +293,7 @@ object TelegramAutomationBus {
                 igOtp = "",
                 igLastFilledOtp = "",
                 igBlockedOtpsJson = safeBlocked,
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = "Captured email: ${email.trim()}"
             )
             _state.value = next
@@ -309,6 +314,7 @@ object TelegramAutomationBus {
                 igOtp = "",
                 igLastFilledOtp = "",
                 igEmailRefreshNonce = cur.igEmailRefreshNonce + 1L,
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = if (cleanedFailed.isNotBlank()) {
                     "Mail restricted ($cleanedFailed) — fetching new email from PayGoBot..."
                 } else {
@@ -331,9 +337,21 @@ object TelegramAutomationBus {
             _state.value = cur.copy(
                 phase = AutomationPhase.NEED_OTP,
                 igOtp = "",
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = "Fetching fresh OTP from PayGoBot..."
             )
             return true
+        }
+    }
+
+    fun markGetCodeClicked(context: Context): AutomationBridgeState {
+        ensureInitialized(context)
+        synchronized(lock) {
+            val cur = _state.value
+            if (!cur.autoEnabled || cur.phase != AutomationPhase.NEED_OTP) return cur
+            val next = cur.copy(igGetCodeClickedAtMs = System.currentTimeMillis())
+            _state.value = next
+            return next
         }
     }
 
@@ -347,6 +365,7 @@ object TelegramAutomationBus {
                 phase = AutomationPhase.OTP_READY,
                 igOtp = otp.trim(),
                 igBlockedOtpsJson = safeBlocked,
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = "Fresh OTP captured: ${otp.trim()}"
             )
             _state.value = next
@@ -368,7 +387,8 @@ object TelegramAutomationBus {
         synchronized(lock) {
             _state.value = _state.value.copy(
                 igLastFilledOtp = otp.trim(),
-                phase = AutomationPhase.IG_SIGNUP
+                phase = AutomationPhase.IG_SIGNUP,
+                igGetCodeClickedAtMs = 0L
             )
         }
     }
@@ -405,6 +425,7 @@ object TelegramAutomationBus {
                 igBlockedOtpsJson = "[]",
                 igLastFilledOtp = "",
                 capturedCookies = "",
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = if (keepAuto) "Account confirmed! Restarting loop..." else "Account confirmed"
             )
             _state.value = next
@@ -430,6 +451,7 @@ object TelegramAutomationBus {
                 igBlockedOtpsJson = "[]",
                 igLastFilledOtp = "",
                 capturedCookies = "",
+                igGetCodeClickedAtMs = 0L,
                 statusMessage = reason
             )
             _state.value = next

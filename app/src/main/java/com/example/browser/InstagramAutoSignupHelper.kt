@@ -74,6 +74,13 @@ object InstagramAutoSignupHelper {
                 let bdayDoneUrl = '';
                 let bdayDoneAt = 0;
                 let otpRequestedKey = '';
+                let otpResendSessionKey = '';
+                let otpResendCount = 0;
+                let otpResendPhase = 'IDLE';
+                let otpResendPhaseAt = 0;
+                let otpLastOpenMenuAt = 0;
+                let otpLastResendClickAt = 0;
+                let otpLastModalCloseAt = 0;
                 let agreeFirstReadyAt = 0;
                 let agreeLastRect = null;
                 let agreeLastClickedAt = 0;
@@ -810,6 +817,257 @@ object InstagramAutoSignupHelper {
                   return true;
                 }
 
+                function normalizeApostrophes(str) {
+                  return String(str || '').replace(/[\u2018\u2019\u2032`]/g, "'");
+                }
+
+                function isDidntGetCodeModalOpen(fullBodyLower) {
+                  const normAll = normalizeApostrophes(normalizeText(fullBodyLower || ''));
+                  if (normAll.indexOf('resend confirmation code') !== -1) return true;
+                  if (normAll.indexOf("didn't get the code?") !== -1 && normAll.indexOf('change mobile number or email') !== -1) return true;
+                  const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
+                  for (let i = 0; i < dialogs.length; i++) {
+                    const d = dialogs[i];
+                    if (!isVisible(d)) continue;
+                    const dt = normalizeApostrophes(normalizeText(d.innerText || d.textContent || ''));
+                    if (dt.indexOf('resend confirmation code') !== -1 || dt.indexOf("didn't get the code") !== -1) {
+                      return true;
+                    }
+                  }
+                  return false;
+                }
+
+                function findDidntGetCodeButton() {
+                  const els = document.querySelectorAll('button, [role="button"], a, [tabindex="0"], span, div');
+                  const candidates = [];
+                  for (let i = 0; i < els.length; i++) {
+                    const el = els[i];
+                    if (!isVisible(el)) continue;
+                    if (el.closest('[role="dialog"], [role="alertdialog"]')) continue;
+                    const rawTxt = normalizeApostrophes(getVisibleTextOfNode(el));
+                    if (!rawTxt || rawTxt.length > 40) continue;
+                    if (rawTxt !== "i didn't get the code" && rawTxt !== "didn't get the code") continue;
+                    const clickable = el.closest('button, [role="button"], a, [tabindex="0"]');
+                    const target = (clickable && isVisible(clickable)) ? clickable : el;
+                    if (isDisabled(target)) continue;
+                    const tTxt = normalizeApostrophes(getVisibleTextOfNode(target));
+                    if (!tTxt || tTxt.length > 45) continue;
+                    const rect = target.getBoundingClientRect();
+                    if (rect.width < 40 || rect.height < 18) continue;
+                    candidates.push({ el: target, exact: tTxt === "i didn't get the code", area: rect.width * rect.height });
+                  }
+                  if (candidates.length === 0) return null;
+                  candidates.sort(function(a, b) {
+                    if (a.exact !== b.exact) return a.exact ? -1 : 1;
+                    return a.area - b.area;
+                  });
+                  return candidates[0].el;
+                }
+
+                function findResendConfirmationButton() {
+                  const roots = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).filter(isVisible);
+                  const searchRoots = roots.length > 0 ? roots : [document];
+                  const candidates = [];
+                  for (let r = 0; r < searchRoots.length; r++) {
+                    const els = searchRoots[r].querySelectorAll('button, [role="button"], a, [tabindex="0"], div, span');
+                    for (let i = 0; i < els.length; i++) {
+                      const el = els[i];
+                      if (!isVisible(el) || isDisabled(el)) continue;
+                      const txt = normalizeApostrophes(getVisibleTextOfNode(el));
+                      if (!txt || txt.length > 45) continue;
+                      if (txt.indexOf('resend confirmation code') === -1) continue;
+                      if (txt.indexOf('change mobile') !== -1 || txt.indexOf("didn't get") !== -1) continue;
+                      const clickable = el.closest('button, [role="button"], a, [tabindex="0"]');
+                      const target = (clickable && isVisible(clickable) && !isDisabled(clickable)) ? clickable : el;
+                      const tTxt = normalizeApostrophes(getVisibleTextOfNode(target));
+                      if (!tTxt || tTxt.length > 55 || tTxt.indexOf('change mobile') !== -1) continue;
+                      const rect = target.getBoundingClientRect();
+                      if (rect.width < 20 || rect.height < 16) continue;
+                      candidates.push({ el: target, exact: tTxt === 'resend confirmation code', area: rect.width * rect.height });
+                    }
+                  }
+                  if (candidates.length === 0) return null;
+                  candidates.sort(function(a, b) {
+                    if (a.exact !== b.exact) return a.exact ? -1 : 1;
+                    return a.area - b.area;
+                  });
+                  return candidates[0].el;
+                }
+
+                function closeDidntGetCodeModalIfOpen() {
+                  const now = Date.now();
+                  if ((now - otpLastModalCloseAt) < 700) return false;
+                  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).filter(isVisible);
+                  for (let dIdx = 0; dIdx < dialogs.length; dIdx++) {
+                    const dialog = dialogs[dIdx];
+                    const dRect = dialog.getBoundingClientRect();
+                    const ariaClose = dialog.querySelector('[aria-label*="close" i], [aria-label*="dismiss" i]');
+                    if (ariaClose && isVisible(ariaClose) && !isDisabled(ariaClose)) {
+                      otpLastModalCloseAt = now;
+                      performRealClick(ariaClose);
+                      return true;
+                    }
+                    const btns = dialog.querySelectorAll('button, [role="button"], [tabindex="0"], svg');
+                    for (let i = 0; i < btns.length; i++) {
+                      const b = btns[i];
+                      if (!isVisible(b)) continue;
+                      const clickable = b.closest('button, [role="button"], [tabindex="0"]') || b;
+                      if (isDisabled(clickable)) continue;
+                      const txt = normalizeApostrophes(getVisibleTextOfNode(clickable));
+                      if (txt.indexOf('resend') !== -1 || txt.indexOf('change mobile') !== -1) continue;
+                      const r = clickable.getBoundingClientRect();
+                      const isCloseText = txt === '×' || txt === '✕' || txt === 'x' || txt === 'close';
+                      const isTopRightIcon = r.width <= 72 && r.height <= 72 &&
+                        r.top <= dRect.top + 88 && r.left >= dRect.left + dRect.width * 0.65;
+                      if (isCloseText || isTopRightIcon) {
+                        otpLastModalCloseAt = now;
+                        performRealClick(clickable);
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                }
+
+                function resetOtpResendState() {
+                  otpResendSessionKey = '';
+                  otpResendCount = 0;
+                  otpResendPhase = 'IDLE';
+                  otpResendPhaseAt = 0;
+                  otpLastOpenMenuAt = 0;
+                  otpLastResendClickAt = 0;
+                }
+
+                function handleOtpResendFlow(bridge, fullBodyLower, input) {
+                  if (!bridge || !bridge.autoEnabled) {
+                    resetOtpResendState();
+                    return false;
+                  }
+                  const bridgeOtp = (bridge.igOtp || '').replace(/\D/g, '');
+                  const inputDigits = input ? (input.value || '').replace(/\D/g, '') : '';
+                  const modalOpen = isDidntGetCodeModalOpen(fullBodyLower);
+                  const hasCodeReady = bridgeOtp.length === 6 || bridge.phase === 'OTP_READY' || inputDigits.length >= 6;
+
+                  if (hasCodeReady) {
+                    resetOtpResendState();
+                    if (modalOpen) {
+                      closeDidntGetCodeModalIfOpen();
+                      return true;
+                    }
+                    return false;
+                  }
+
+                  const getCodeClickedAt = Number(bridge.igGetCodeClickedAtMs || 0);
+                  if (bridge.phase !== 'NEED_OTP' || getCodeClickedAt <= 0) {
+                    return modalOpen;
+                  }
+
+                  const sessionKey = String(bridge.cycleId || 0) + ':' + String(bridge.igEmail || '') + ':' + String(getCodeClickedAt);
+                  if (otpResendSessionKey !== sessionKey) {
+                    otpResendSessionKey = sessionKey;
+                    otpResendCount = 0;
+                    otpResendPhase = 'WAIT_5S';
+                    otpResendPhaseAt = getCodeClickedAt;
+                    otpLastOpenMenuAt = 0;
+                    otpLastResendClickAt = 0;
+                  }
+
+                  const now = Date.now();
+
+                  if (otpResendPhase === 'WAIT_5S') {
+                    if ((now - getCodeClickedAt) >= 5000) {
+                      otpResendPhase = 'NEED_OPEN_MENU';
+                      otpResendPhaseAt = now;
+                    } else {
+                      return true;
+                    }
+                  }
+
+                  if (otpResendPhase === 'WAIT_BETWEEN_1_2') {
+                    if (!modalOpen && (now - otpLastResendClickAt) >= 900) {
+                      otpResendPhase = 'NEED_OPEN_MENU';
+                      otpResendPhaseAt = now;
+                    } else {
+                      if (modalOpen && (now - otpLastResendClickAt) >= 3500) {
+                        closeDidntGetCodeModalIfOpen();
+                      }
+                      return true;
+                    }
+                  }
+
+                  if (otpResendPhase === 'WAIT_10S') {
+                    if (!modalOpen && (now - otpLastResendClickAt) >= 10000) {
+                      otpResendPhase = 'NEED_OPEN_MENU';
+                      otpResendPhaseAt = now;
+                    } else {
+                      if (modalOpen && (now - otpLastResendClickAt) >= 3500) {
+                        closeDidntGetCodeModalIfOpen();
+                      }
+                      return true;
+                    }
+                  }
+
+                  if (otpResendPhase === 'DONE_RESENDS') {
+                    if (modalOpen && (now - otpLastResendClickAt) >= 3500) {
+                      closeDidntGetCodeModalIfOpen();
+                    }
+                    return modalOpen;
+                  }
+
+                  if (otpResendPhase === 'NEED_OPEN_MENU') {
+                    if (otpResendCount >= 3) {
+                      otpResendPhase = 'DONE_RESENDS';
+                      otpResendPhaseAt = now;
+                      return modalOpen;
+                    }
+                    if (modalOpen) {
+                      otpResendPhase = 'NEED_CLICK_RESEND';
+                      otpResendPhaseAt = now;
+                    } else if ((now - otpLastOpenMenuAt) >= 1200) {
+                      const didntBtn = findDidntGetCodeButton();
+                      if (didntBtn && !isDisabled(didntBtn)) {
+                        otpLastOpenMenuAt = now;
+                        otpResendPhase = 'NEED_CLICK_RESEND';
+                        otpResendPhaseAt = now;
+                        performRealClick(didntBtn);
+                        setTimeout(function() {
+                          if (typeof scheduleRun === 'function') scheduleRun();
+                        }, 280);
+                      }
+                    }
+                    return true;
+                  }
+
+                  if (otpResendPhase === 'NEED_CLICK_RESEND') {
+                    if (modalOpen) {
+                      if ((now - otpLastOpenMenuAt) >= 180 && (now - otpLastResendClickAt) >= 1400) {
+                        const resendBtn = findResendConfirmationButton();
+                        if (resendBtn && performRealClick(resendBtn)) {
+                          otpLastResendClickAt = now;
+                          otpResendCount++;
+                          if (otpResendCount < 2) {
+                            otpResendPhase = 'WAIT_BETWEEN_1_2';
+                          } else if (otpResendCount === 2) {
+                            otpResendPhase = 'WAIT_10S';
+                          } else {
+                            otpResendPhase = 'DONE_RESENDS';
+                          }
+                          otpResendPhaseAt = now;
+                          setTimeout(function() {
+                            if (typeof scheduleRun === 'function') scheduleRun();
+                          }, 600);
+                        }
+                      }
+                    } else if ((now - otpLastOpenMenuAt) >= 2200) {
+                      otpResendPhase = 'NEED_OPEN_MENU';
+                      otpResendPhaseAt = now;
+                    }
+                    return true;
+                  }
+
+                  return true;
+                }
+
                 function handleCodeScreen(pageText, fullBodyLower) {
                   const desktopMode = Boolean(window.__blastDesktopMode);
                   const visibleInputsNow = desktopMode ? getDesktopInputs() : getVisibleInputs();
@@ -819,7 +1077,12 @@ object InstagramAutoSignupHelper {
 
                   const combinedText = (pageText || '') + ' ' + (fullBodyLower || '');
                   const strictOtp = desktopMode ? findDesktopOtpInput() : findOtpInputStrict();
-                  const isMobileOtp = (pageText || '').indexOf('enter the confirmation code') !== -1;
+                  const isDidntGetCodeSheet = !desktopMode && isDidntGetCodeModalOpen(fullBodyLower);
+                  const isMobileOtp = !desktopMode && (
+                    normalizeApostrophes(pageText || '').indexOf('enter the confirmation code') !== -1 ||
+                    normalizeApostrophes(fullBodyLower || '').indexOf('enter the confirmation code') !== -1 ||
+                    isDidntGetCodeSheet
+                  );
                   const notMobileOrEmailWizard = combinedText.indexOf("what's your mobile number") === -1 &&
                     combinedText.indexOf("what's your email") === -1;
                   const isDesktopOtp = notMobileOrEmailWizard && (
@@ -832,6 +1095,12 @@ object InstagramAutoSignupHelper {
                   if (!isMobileOtp && !isDesktopOtp) return false;
 
                   const input = strictOtp || (isMobileOtp ? findInputByHints(['confirmation', 'code', 'otp', 'tel', 'number', 'text']) : null);
+                  if (!desktopMode && isMobileOtp) {
+                    const resendBridge = readAutoBridgeState();
+                    if (handleOtpResendFlow(resendBridge, fullBodyLower, input)) {
+                      return true;
+                    }
+                  }
                   if (!input) return true;
                   const st = getElState(input);
 
@@ -1834,13 +2103,16 @@ object InstagramAutoSignupHelper {
                   return true;
                 }
 
-                function findAnyEmailInputInDom() {
+                function findStrictVisibleEmailInput() {
+                  const visFn = window.__blastDesktopMode ? desktopVisible : isVisible;
                   const all = Array.from(document.querySelectorAll('input'));
                   for (let i = 0; i < all.length; i++) {
                     const el = all[i];
                     if ((el.type || '').toLowerCase() === 'hidden') continue;
+                    if (!visFn(el)) continue;
                     const inf = getInputInfoStr(el);
-                    if (inf.indexOf('email') !== -1 || inf.indexOf('e-mail') !== -1) {
+                    if (inf.indexOf('username') !== -1) continue;
+                    if ((el.type || '').toLowerCase() === 'email' || inf.indexOf('email') !== -1 || inf.indexOf('e-mail') !== -1) {
                       return el;
                     }
                   }
@@ -1849,24 +2121,18 @@ object InstagramAutoSignupHelper {
 
                 function clearEmailInputsAndState() {
                   desktopSignupSubmittedAt = 0;
-                  const candidates = [];
-                  const visEmail = window.__blastDesktopMode ? findAnyEmailInputInDom() : findInputByHints(['email']);
-                  if (visEmail) candidates.push(visEmail);
-                  const domEmail = findAnyEmailInputInDom();
-                  if (domEmail && candidates.indexOf(domEmail) === -1) candidates.push(domEmail);
-                  for (let i = 0; i < candidates.length; i++) {
-                    const el = candidates[i];
-                    const st = getElState(el);
-                    st.bridgeEmailApplied = false;
-                    st.lastAppliedBridgeEmail = '';
-                    st.lastEmailSubmitted = '';
-                    st.prevLen = 0;
-                    if ((el.value || '').trim().length > 0) {
-                      if (window.__blastDesktopMode) {
-                        fastFillDesktop(el, '');
-                      } else {
-                        setReactValue(el, '');
-                      }
+                  const el = findStrictVisibleEmailInput();
+                  if (!el) return;
+                  const st = getElState(el);
+                  st.bridgeEmailApplied = false;
+                  st.lastAppliedBridgeEmail = '';
+                  st.lastEmailSubmitted = '';
+                  st.prevLen = 0;
+                  if ((el.value || '').trim().length > 0) {
+                    if (window.__blastDesktopMode) {
+                      fastFillDesktop(el, '');
+                    } else {
+                      setReactValue(el, '');
                     }
                   }
                 }
@@ -1939,20 +2205,54 @@ object InstagramAutoSignupHelper {
                   }
 
                   const isLoginPath = path.indexOf('/accounts/login') !== -1;
-                  const emailInputInDom = findAnyEmailInputInDom();
-                  const hasEmailContext = !isLoginPath && (
-                    fullBodyLower.indexOf("what's your email") !== -1 ||
-                    fullBodyLower.indexOf('enter your email') !== -1 ||
-                    path.indexOf('/accounts/signup/email') !== -1 ||
-                    path.indexOf('/accounts/emailsignup') !== -1 ||
-                    !!emailInputInDom ||
-                    lastNonErrorIgPageKey.indexOf('email:') === 0 ||
-                    lastNonErrorIgPageKey.indexOf('desktop_signup:') === 0
+                  const visInputsNow = window.__blastDesktopMode ? getDesktopInputs() : getVisibleInputs();
+                  const hasVisiblePwd = visInputsNow.some(function(el) { return (el.type || '').toLowerCase() === 'password'; });
+                  const hasVisibleUsername = visInputsNow.some(function(el) { return getInputInfoStr(el).indexOf('username') !== -1; });
+                  const strictEmailEl = findStrictVisibleEmailInput();
+                  const hasDialogOverlay = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).some(isVisible);
+
+                  const isMobileOtherWizardScreen = !window.__blastDesktopMode && (
+                    fullBodyLower.indexOf('create a username') !== -1 ||
+                    fullBodyLower.indexOf('pick a username') !== -1 ||
+                    fullBodyLower.indexOf("what's your name") !== -1 ||
+                    fullBodyLower.indexOf("what's your birthday") !== -1 ||
+                    fullBodyLower.indexOf('add your birthday') !== -1 ||
+                    fullBodyLower.indexOf('create a password') !== -1 ||
+                    fullBodyLower.indexOf('enter the confirmation code') !== -1 ||
+                    fullBodyLower.indexOf('enter confirmation code') !== -1 ||
+                    fullBodyLower.indexOf('resend confirmation code') !== -1 ||
+                    normalizeApostrophes(fullBodyLower).indexOf("didn't get the code") !== -1 ||
+                    fullBodyLower.indexOf('agree to instagram') !== -1 ||
+                    fullBodyLower.indexOf('by tapping i agree') !== -1 ||
+                    hasVisibleUsername ||
+                    hasVisiblePwd
                   );
 
-                  const isMailRestrictionText = /we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again|try again later|another account is using|already using this email|email is already|can['’]?t use this email|enter a valid email|valid email address|email.*invalid|issue with your email|problem with.*email|email.*restricted|email.*blocked|too many.*email|couldn['’]?t create your account|problem creating your account/i.test(fullBodyLower);
+                  const hasExplicitEmailError = /another account is using.*email|already using this email|email is already|can['’]?t use this email|enter a valid email|valid email address|email.*invalid|issue with.*email|problem with.*email|email.*restricted|email.*blocked|too many.*email/i.test(fullBodyLower);
+                  const hasExplicitUsernameError = !hasExplicitEmailError && (
+                    /username.*(isn['’]?t|is not|not|unavail|already|taken|exist|can['’]?t|invalid|restrict|blocked|try another|error)|this username|that username|another username|user with.*username/i.test(fullBodyLower)
+                  );
 
-                  if (isMailRestrictionText && hasEmailContext) {
+                  const isMobileEmailContext = !window.__blastDesktopMode && !isLoginPath && !isMobileOtherWizardScreen && (
+                    fullBodyLower.indexOf("what's your email") !== -1 ||
+                    fullBodyLower.indexOf('enter your email') !== -1 ||
+                    !!strictEmailEl ||
+                    (lastNonErrorIgPageKey.indexOf('email:') === 0 && hasDialogOverlay)
+                  );
+
+                  const isDesktopEmailContext = !!window.__blastDesktopMode && !isLoginPath && !!strictEmailEl && !hasExplicitUsernameError && (
+                    hasExplicitEmailError || desktopSignupSubmittedAt > 0
+                  );
+
+                  const hasEmailContext = isMobileEmailContext || isDesktopEmailContext;
+
+                  const isMailRestrictionText = hasExplicitEmailError || (
+                    hasEmailContext &&
+                    !hasExplicitUsernameError &&
+                    /we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again|try again later|couldn['’]?t create your account|problem creating your account/i.test(fullBodyLower)
+                  );
+
+                  if (isMailRestrictionText && hasEmailContext && !hasExplicitUsernameError) {
                     const curEmail = (bridge.igEmail || '').trim();
                     const hadPriorRestriction = Object.keys(restrictedEmailsSet).length > 0;
                     if (!curEmail) {
@@ -2333,7 +2633,7 @@ object InstagramAutoSignupHelper {
                   if (txt.indexOf("what's your birthday") !== -1 || txt.indexOf('add your birthday') !== -1) return 'birthday:' + path;
                   if (txt.indexOf('create a password') !== -1) return 'password:' + path;
                   const otpInput = window.__blastDesktopMode ? findDesktopOtpInput() : findOtpInputStrict();
-                  if (txt.indexOf('enter the confirmation code') !== -1 || txt.indexOf('enter confirmation code') !== -1 || txt.indexOf('enter the 6-digit code') !== -1 || !!otpInput) {
+                  if (txt.indexOf('enter the confirmation code') !== -1 || txt.indexOf('enter confirmation code') !== -1 || txt.indexOf('enter the 6-digit code') !== -1 || (!window.__blastDesktopMode && isDidntGetCodeModalOpen(lowerAll)) || !!otpInput) {
                     return 'otp:' + path;
                   }
                   if (txt.indexOf("what's your email") !== -1 || txt.indexOf('enter your email') !== -1) return 'email:' + path;

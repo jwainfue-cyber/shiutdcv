@@ -41,6 +41,7 @@ class TelegramBridgeProvider : ContentProvider() {
                 otp = arg.orEmpty(),
                 blockedOtpsJson = extras?.getString(EXTRA_BLOCKED_OTPS).orEmpty()
             )
+            METHOD_MARK_GET_CODE_CLICKED -> TelegramAutomationBus.markGetCodeClicked(ctx)
             METHOD_UPDATE_BLOCKED_OTPS -> {
                 TelegramAutomationBus.updateBlockedOtps(ctx, arg.orEmpty())
                 TelegramAutomationBus.snapshot()
@@ -102,6 +103,7 @@ class TelegramBridgeProvider : ContentProvider() {
         const val METHOD_SAVE_USERNAME = "save_username"
         const val METHOD_SAVE_EMAIL = "save_email"
         const val METHOD_SAVE_OTP = "save_otp"
+        const val METHOD_MARK_GET_CODE_CLICKED = "mark_get_code_clicked"
         const val METHOD_UPDATE_BLOCKED_OTPS = "update_blocked_otps"
         const val METHOD_COOKIES_CONFIRMED = "cookies_confirmed"
         const val METHOD_RESET_FLOW = "reset_flow"
@@ -138,6 +140,7 @@ private fun AutomationBridgeState.toBundle(): Bundle = Bundle().apply {
     putString("captured_cookies", capturedCookies)
     putString("status_message", statusMessage)
     putLong("ig_email_refresh_nonce", igEmailRefreshNonce)
+    putLong("ig_get_code_clicked_at_ms", igGetCodeClickedAtMs)
     putBoolean("x_auto_enabled", xAutoEnabled)
     putString("x_phase", xPhase.name)
     putLong("x_cycle_id", xCycleId)
@@ -175,6 +178,7 @@ private fun Bundle?.toBridgeState(): AutomationBridgeState {
         capturedCookies = getString("captured_cookies", "").orEmpty(),
         statusMessage = getString("status_message", "").orEmpty(),
         igEmailRefreshNonce = getLong("ig_email_refresh_nonce", 0L),
+        igGetCodeClickedAtMs = getLong("ig_get_code_clicked_at_ms", 0L),
         xAutoEnabled = getBoolean("x_auto_enabled", false),
         xPhase = parsedXPhase,
         xCycleId = getLong("x_cycle_id", 0L),
@@ -246,6 +250,9 @@ object TelegramBridgeClient {
         }
         return call(context, TelegramBridgeProvider.METHOD_SAVE_OTP, arg = otp, extras = extras)
     }
+
+    fun markGetCodeClicked(context: Context): AutomationBridgeState =
+        call(context, TelegramBridgeProvider.METHOD_MARK_GET_CODE_CLICKED)
 
     fun updateBlockedOtps(context: Context, blockedOtpsJson: String): AutomationBridgeState =
         call(context, TelegramBridgeProvider.METHOD_UPDATE_BLOCKED_OTPS, arg = blockedOtpsJson)
