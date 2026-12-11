@@ -87,6 +87,11 @@ object InstagramAutoSignupHelper {
                 let desktopSignupSubmittedAt = 0;
                 let desktopDateInFlight = false;
                 let lastReportedIgPageKey = '';
+                let lastNonErrorIgPageKey = '';
+                let lastCycleIdForRestriction = -1;
+                let restrictedEmailsSet = {};
+                let lastSubmittedEmailKey = '';
+                let lastSubmittedEmailAt = 0;
 
                 const BD_NAMES = [
                   "Tahmid Hasan", "Nusrat Jahan", "Tanvir Ahmed", "Farhana Akter",
@@ -747,8 +752,11 @@ object InstagramAutoSignupHelper {
                       if (!window.__blastAutoSignupEnabled) return;
                       const val = (input.value || '').trim();
                       if (!val) return;
+                      if (restrictedEmailsSet[val]) return;
                       if (st.lastEmailSubmitted === val) return;
                       st.lastEmailSubmitted = val;
+                      lastSubmittedEmailKey = val;
+                      lastSubmittedEmailAt = Date.now();
                       setTimeout(function() {
                         if (!window.__blastAutoSignupEnabled) return;
                         clickWhenEnabled(['next'], 3500, ["what's your email", 'enter your email']);
@@ -779,16 +787,24 @@ object InstagramAutoSignupHelper {
                   }
 
                   const bridge = readAutoBridgeState();
-                  if (bridge.autoEnabled && bridge.igEmail && !st.bridgeEmailApplied) {
+                  if (bridge.autoEnabled && bridge.igEmail) {
                     const targetEmail = bridge.igEmail.trim();
-                    if (targetEmail && (input.value || '').trim() !== targetEmail) {
+                    if (targetEmail && !restrictedEmailsSet[targetEmail] && st.lastAppliedBridgeEmail !== targetEmail) {
+                      st.lastAppliedBridgeEmail = targetEmail;
                       st.bridgeEmailApplied = true;
-                      setReactValue(input, targetEmail);
+                      st.lastEmailSubmitted = '';
+                      if ((input.value || '').trim() !== targetEmail) {
+                        setReactValue(input, '');
+                        setReactValue(input, targetEmail);
+                      }
                     }
                   }
 
                   const curEmail = (input.value || '').trim();
-                  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(curEmail) && st.lastEmailSubmitted !== curEmail && canRunStep('email_fallback', 1500)) {
+                  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(curEmail) &&
+                      !restrictedEmailsSet[curEmail] &&
+                      st.lastEmailSubmitted !== curEmail &&
+                      canRunStep('email_fallback', 1500)) {
                     st.triggerEmailNext();
                   }
                   return true;
@@ -1800,7 +1816,7 @@ object InstagramAutoSignupHelper {
                   const bdayOk = dateStatus === 'done';
                   const uValid = greenCheckDesktop(uField);
 
-                  if (eOk && pOk && nOk && uOk && bdayOk && uValid && canRunStep('desktop_signup_submit', 2200)) {
+                  if (eOk && pOk && nOk && uOk && bdayOk && uValid && !restrictedEmailsSet[targetEmail] && canRunStep('desktop_signup_submit', 2200)) {
                     const submitBtn = findDesktopSubmitButton();
                     if (submitBtn && isEnabledDesktop(submitBtn)) {
                       setTimeout(function() {
@@ -1808,6 +1824,8 @@ object InstagramAutoSignupHelper {
                         const btnAgain = findDesktopSubmitButton();
                         if (btnAgain && isEnabledDesktop(btnAgain)) {
                           desktopSignupSubmittedAt = Date.now();
+                          lastSubmittedEmailKey = targetEmail;
+                          lastSubmittedEmailAt = Date.now();
                           performRealClick(btnAgain);
                         }
                       }, 400);
@@ -1816,11 +1834,97 @@ object InstagramAutoSignupHelper {
                   return true;
                 }
 
+                function findAnyEmailInputInDom() {
+                  const all = Array.from(document.querySelectorAll('input'));
+                  for (let i = 0; i < all.length; i++) {
+                    const el = all[i];
+                    if ((el.type || '').toLowerCase() === 'hidden') continue;
+                    const inf = getInputInfoStr(el);
+                    if (inf.indexOf('email') !== -1 || inf.indexOf('e-mail') !== -1) {
+                      return el;
+                    }
+                  }
+                  return null;
+                }
+
+                function clearEmailInputsAndState() {
+                  desktopSignupSubmittedAt = 0;
+                  const candidates = [];
+                  const visEmail = window.__blastDesktopMode ? findAnyEmailInputInDom() : findInputByHints(['email']);
+                  if (visEmail) candidates.push(visEmail);
+                  const domEmail = findAnyEmailInputInDom();
+                  if (domEmail && candidates.indexOf(domEmail) === -1) candidates.push(domEmail);
+                  for (let i = 0; i < candidates.length; i++) {
+                    const el = candidates[i];
+                    const st = getElState(el);
+                    st.bridgeEmailApplied = false;
+                    st.lastAppliedBridgeEmail = '';
+                    st.lastEmailSubmitted = '';
+                    st.prevLen = 0;
+                    if ((el.value || '').trim().length > 0) {
+                      if (window.__blastDesktopMode) {
+                        fastFillDesktop(el, '');
+                      } else {
+                        setReactValue(el, '');
+                      }
+                    }
+                  }
+                }
+
+                function dismissEmailAlertDialogIfAny() {
+                  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'));
+                  for (let d = 0; d < dialogs.length; d++) {
+                    const dlg = dialogs[d];
+                    if (!isVisible(dlg)) continue;
+                    const btns = Array.from(dlg.querySelectorAll('button, [role="button"], a'));
+                    for (let b = 0; b < btns.length; b++) {
+                      const btn = btns[b];
+                      if (!isVisible(btn) || isDisabled(btn)) continue;
+                      const txt = normalizeText(btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '');
+                      if (txt === 'ok' || txt === 'close' || txt === 'dismiss' || txt === 'got it') {
+                        if (canRunStep('dismiss_mail_alert', 1400)) {
+                          performRealClick(btn);
+                        }
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                }
+
+                function isEmailSubmitBusyNow() {
+                  try {
+                    const spinners = document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [aria-label*="loading" i]');
+                    for (let i = 0; i < spinners.length; i++) {
+                      if (isVisible(spinners[i])) return true;
+                    }
+                  } catch (_) {}
+                  return false;
+                }
+
                 function checkChainOutcomes(fullBodyLower) {
                   const bridge = readAutoBridgeState();
-                  if (!bridge.autoEnabled || (!bridge.igEmail && !bridge.igUser)) return false;
+                  if (!bridge.autoEnabled) return false;
 
-                  if (/confirm you['’]?re human|continue you['’]?re human|you['’]?re human|help us confirm|confirm your identity|confirm you['’]?re not a robot|captcha|security check|suspended your account|account has been disabled|we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again|confirmation code you entered is invalid or has expired/i.test(fullBodyLower)) {
+                  const cid = typeof bridge.cycleId === 'number' ? bridge.cycleId : 0;
+                  if (cid !== lastCycleIdForRestriction) {
+                    lastCycleIdForRestriction = cid;
+                    restrictedEmailsSet = {};
+                    lastSubmittedEmailKey = '';
+                    lastSubmittedEmailAt = 0;
+                  }
+
+                  if (bridge.phase === 'REFRESH_PAYGO_EMAIL') {
+                    dismissEmailAlertDialogIfAny();
+                    clearEmailInputsAndState();
+                    return true;
+                  }
+
+                  if (!bridge.igEmail && !bridge.igUser) return false;
+
+                  const path = (location.pathname || '').toLowerCase();
+                  const isHardHumanOrBan = /confirm you['’]?re human|continue you['’]?re human|you['’]?re human|help us confirm|confirm your identity|confirm you['’]?re not a robot|captcha|security check|suspended your account|account has been disabled|confirmation code you entered is invalid or has expired/i.test(fullBodyLower);
+                  if (isHardHumanOrBan) {
                     if (!errorReported && canRunStep('bridge_human_err', 5000)) {
                       errorReported = true;
                       setTimeout(function() {
@@ -1834,7 +1938,61 @@ object InstagramAutoSignupHelper {
                     return true;
                   }
 
-                  const path = (location.pathname || '').toLowerCase();
+                  const isLoginPath = path.indexOf('/accounts/login') !== -1;
+                  const emailInputInDom = findAnyEmailInputInDom();
+                  const hasEmailContext = !isLoginPath && (
+                    fullBodyLower.indexOf("what's your email") !== -1 ||
+                    fullBodyLower.indexOf('enter your email') !== -1 ||
+                    path.indexOf('/accounts/signup/email') !== -1 ||
+                    path.indexOf('/accounts/emailsignup') !== -1 ||
+                    !!emailInputInDom ||
+                    lastNonErrorIgPageKey.indexOf('email:') === 0 ||
+                    lastNonErrorIgPageKey.indexOf('desktop_signup:') === 0
+                  );
+
+                  const isMailRestrictionText = /we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again|try again later|another account is using|already using this email|email is already|can['’]?t use this email|enter a valid email|valid email address|email.*invalid|issue with your email|problem with.*email|email.*restricted|email.*blocked|too many.*email|couldn['’]?t create your account|problem creating your account/i.test(fullBodyLower);
+
+                  if (isMailRestrictionText && hasEmailContext) {
+                    const curEmail = (bridge.igEmail || '').trim();
+                    const hadPriorRestriction = Object.keys(restrictedEmailsSet).length > 0;
+                    if (!curEmail) {
+                      dismissEmailAlertDialogIfAny();
+                      clearEmailInputsAndState();
+                      return true;
+                    }
+                    if (hadPriorRestriction) {
+                      if (lastSubmittedEmailKey !== curEmail || (Date.now() - lastSubmittedEmailAt) < 1800 || isEmailSubmitBusyNow()) {
+                        return false;
+                      }
+                    }
+                    if (!restrictedEmailsSet[curEmail] && canRunStep('bridge_mail_restrict', 3500)) {
+                      restrictedEmailsSet[curEmail] = true;
+                      errorReported = false;
+                      dismissEmailAlertDialogIfAny();
+                      clearEmailInputsAndState();
+                      try {
+                        if (window.BlastAutoBridge && typeof window.BlastAutoBridge.onMailRestriction === 'function') {
+                          window.BlastAutoBridge.onMailRestriction(curEmail);
+                        }
+                      } catch (_) {}
+                    }
+                    return true;
+                  }
+
+                  const isFallbackRestriction = /we restrict certain activity|protect our community|let us know if you think|please wait a few minutes before you try again/i.test(fullBodyLower);
+                  if (isFallbackRestriction) {
+                    if (!errorReported && canRunStep('bridge_human_err', 5000)) {
+                      errorReported = true;
+                      setTimeout(function() {
+                        try {
+                          if (window.BlastAutoBridge && typeof window.BlastAutoBridge.onHumanVerificationOrError === 'function') {
+                            window.BlastAutoBridge.onHumanVerificationOrError('Human verification or restriction detected');
+                          }
+                        } catch (_) {}
+                      }, 1500);
+                    }
+                    return true;
+                  }
 
                   if (!window.__blastDesktopMode) {
                     const isLoginOrChallengePath = path.indexOf('/accounts/login') !== -1 ||
@@ -2204,6 +2362,9 @@ object InstagramAutoSignupHelper {
                   const pageText = detectActiveScreenText() || fullBodyLower;
                   try {
                     const igKey = computeIgPageKey(pageText, fullBodyLower);
+                    if (igKey && igKey.indexOf('human_or_err:') !== 0) {
+                      lastNonErrorIgPageKey = igKey;
+                    }
                     if (igKey && igKey !== lastReportedIgPageKey) {
                       lastReportedIgPageKey = igKey;
                       if (window.BlastAutoBridge && typeof window.BlastAutoBridge.reportIgPageKey === 'function') {

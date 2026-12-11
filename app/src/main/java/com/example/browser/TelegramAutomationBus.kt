@@ -12,6 +12,7 @@ enum class AutomationPhase {
     IDLE,
     RUNNING_TASKL1,
     RUNNING_PAYGO,
+    REFRESH_PAYGO_EMAIL,
     IG_SIGNUP,
     NEED_OTP,
     OTP_READY,
@@ -42,6 +43,7 @@ data class AutomationBridgeState(
     val igLastFilledOtp: String = "",
     val capturedCookies: String = "",
     val statusMessage: String = "",
+    val igEmailRefreshNonce: Long = 0L,
     val xAutoEnabled: Boolean = false,
     val xPhase: XAutomationPhase = XAutomationPhase.IDLE,
     val xCycleId: Long = 0L,
@@ -73,6 +75,7 @@ data class AutomationBridgeState(
             put("hasCapturedCookies", capturedCookies.isNotBlank())
             put("capturedCookies", capturedCookies)
             put("statusMessage", statusMessage)
+            put("igEmailRefreshNonce", igEmailRefreshNonce)
             put("xAutoEnabled", xAutoEnabled)
             put("xPhase", xPhase.name)
             put("xCycleId", xCycleId)
@@ -287,6 +290,30 @@ object TelegramAutomationBus {
                 igLastFilledOtp = "",
                 igBlockedOtpsJson = safeBlocked,
                 statusMessage = "Captured email: ${email.trim()}"
+            )
+            _state.value = next
+            return next
+        }
+    }
+
+    fun requestFreshEmailAfterRestriction(context: Context, failedEmail: String): AutomationBridgeState {
+        ensureInitialized(context)
+        synchronized(lock) {
+            val cur = _state.value
+            if (!cur.autoEnabled) return cur
+            reportedIgPageKeys.clear()
+            val cleanedFailed = failedEmail.trim()
+            val next = cur.copy(
+                phase = AutomationPhase.REFRESH_PAYGO_EMAIL,
+                igEmail = "",
+                igOtp = "",
+                igLastFilledOtp = "",
+                igEmailRefreshNonce = cur.igEmailRefreshNonce + 1L,
+                statusMessage = if (cleanedFailed.isNotBlank()) {
+                    "Mail restricted ($cleanedFailed) — fetching new email from PayGoBot..."
+                } else {
+                    "Mail restricted — fetching new email from PayGoBot..."
+                }
             )
             _state.value = next
             return next

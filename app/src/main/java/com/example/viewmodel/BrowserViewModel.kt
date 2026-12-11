@@ -1846,6 +1846,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun onMailRestrictionFromBridge(failedEmail: String) {
+        val browser = currentBrowser() ?: return
+        if (!browser.autoEnabled || isFinishingChainStep) return
+        lastHandledSignupCycleId = -1L
+        lastHandledOtpCycleKey = ""
+        TelegramAutomationBus.requestFreshEmailAfterRestriction(getApplication(), failedEmail)
+        _events.tryEmit(
+            BrowserActionEvent.Message("Mail restricted — fetching new email from PayGoBot")
+        )
+        if (!TelegramAutomationBus.isTelegramOpen()) {
+            _events.tryEmit(BrowserActionEvent.OpenTelegramVault("#@PayGoeasy_bot", popupMode = true))
+        }
+    }
+
     private fun startStuckPageWatchdog() {
         viewModelScope.launch {
             var lastIgSignature = ""
@@ -1876,6 +1890,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         append(bus.igOtp).append('|')
                         append(bus.igLastFilledOtp).append('|')
                         append(bus.capturedCookies.isNotBlank()).append('|')
+                        append(bus.igEmailRefreshNonce).append('|')
                         append(autoBrowser.activeTab?.url.orEmpty().trim()).append('|')
                         append(TelegramAutomationBus.getReportedIgPageKey(autoBrowser.id))
                     }
@@ -1947,11 +1962,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 lastHandledOtpCycleKey = ""
                 TelegramAutomationBus.resetForNextAttempt(
                     getApplication(),
-                    "Stuck over 2m — restarting from beginning"
+                    "Stuck over 1m — restarting from beginning"
                 )
                 _events.tryEmit(
                     BrowserActionEvent.Message(
-                        "Auto stuck over 2m — restarting from beginning",
+                        "Auto stuck over 1m — restarting from beginning",
                         isError = true
                     )
                 )
@@ -1980,7 +1995,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val resetState = TelegramAutomationBus.resetXFlow(
                     getApplication(),
-                    "Stuck over 2m — restarting xAuto from beginning"
+                    "Stuck over 1m — restarting xAuto from beginning"
                 )
                 lastResetXCycleId = resetState.xCycleId
                 lastPreparedXCycleId = -1L
@@ -1988,7 +2003,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 lastHandledX2faOtpKey = ""
                 _events.tryEmit(
                     BrowserActionEvent.Message(
-                        "xAuto stuck over 2m — restarting from beginning",
+                        "xAuto stuck over 1m — restarting from beginning",
                         isError = true
                     )
                 )
@@ -3381,7 +3396,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private companion object {
-        const val STUCK_PAGE_TIMEOUT_MS = 120_000L
+        const val STUCK_PAGE_TIMEOUT_MS = 60_000L
         const val STUCK_WATCHDOG_POLL_MS = 2_000L
     }
 }

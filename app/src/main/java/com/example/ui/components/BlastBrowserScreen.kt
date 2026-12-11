@@ -500,6 +500,9 @@ fun BlastBrowserScreen(
                             onHumanOrErrorDetected = { reason ->
                                 browserViewModel.onHumanOrErrorFromBridge(reason)
                             },
+                            onMailRestrictionDetected = { failedEmail ->
+                                browserViewModel.onMailRestrictionFromBridge(failedEmail)
+                            },
                             onSignupCompletedCandidate = { bId ->
                                 browserViewModel.onSignupCompletedCandidateFromBridge(bId)
                             },

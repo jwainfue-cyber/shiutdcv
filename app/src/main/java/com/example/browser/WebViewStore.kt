@@ -80,6 +80,7 @@ data class WebViewCallbacks(
     val onVerifyLocalCaCert: (error: SslError?) -> Boolean = { false },
     val onRequestOtpFromTelegram: () -> Unit = {},
     val onHumanOrErrorDetected: (reason: String) -> Unit = {},
+    val onMailRestrictionDetected: (failedEmail: String) -> Unit = {},
     val onSignupCompletedCandidate: (browserId: String) -> Unit = {},
     val onRequestXOtpFromTelegram: (isExtra2fa: Boolean) -> Unit = {},
     val onXAccountCreated: (browserId: String, cycleId: Long) -> Unit = { _, _ -> },
@@ -444,6 +445,14 @@ class WebViewStore(private val appContext: Context) {
             if (!holder.autoSignupEnabled) return
             holder.webView.post {
                 holder.latestCallbacks?.onHumanOrErrorDetected?.invoke(reason)
+            }
+        }
+
+        @JavascriptInterface
+        fun onMailRestriction(failedEmail: String) {
+            if (!holder.autoSignupEnabled) return
+            holder.webView.post {
+                holder.latestCallbacks?.onMailRestrictionDetected?.invoke(failedEmail)
             }
         }
 

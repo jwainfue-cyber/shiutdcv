@@ -137,6 +137,7 @@ private fun AutomationBridgeState.toBundle(): Bundle = Bundle().apply {
     putString("ig_last_filled_otp", igLastFilledOtp)
     putString("captured_cookies", capturedCookies)
     putString("status_message", statusMessage)
+    putLong("ig_email_refresh_nonce", igEmailRefreshNonce)
     putBoolean("x_auto_enabled", xAutoEnabled)
     putString("x_phase", xPhase.name)
     putLong("x_cycle_id", xCycleId)
@@ -173,6 +174,7 @@ private fun Bundle?.toBridgeState(): AutomationBridgeState {
         igLastFilledOtp = getString("ig_last_filled_otp", "").orEmpty(),
         capturedCookies = getString("captured_cookies", "").orEmpty(),
         statusMessage = getString("status_message", "").orEmpty(),
+        igEmailRefreshNonce = getLong("ig_email_refresh_nonce", 0L),
         xAutoEnabled = getBoolean("x_auto_enabled", false),
         xPhase = parsedXPhase,
         xCycleId = getLong("x_cycle_id", 0L),

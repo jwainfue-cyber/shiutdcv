@@ -21,6 +21,9 @@ object TelegramAutomationScript {
                 if (typeof window.__tgLastCycleId !== 'number') {
                   window.__tgLastCycleId = -1;
                 }
+                if (typeof window.__tgLastEmailRefreshNonce !== 'number') {
+                  window.__tgLastEmailRefreshNonce = 0;
+                }
 
                 if (typeof window.__tgLastXCycleId !== 'number') {
                   window.__tgLastXCycleId = -1;
@@ -43,7 +46,9 @@ object TelegramAutomationScript {
                       window.__tgBusy = false;
                     } else if (window.__tgAutoEnabled) {
                       const cid = typeof window.__tgBridgeState.cycleId === 'number' ? window.__tgBridgeState.cycleId : 0;
-                      if (window.__tgBridgeState.phase === 'RUNNING_TASKL1' && cid !== window.__tgLastCycleId) {
+                      const refreshNonce = typeof window.__tgBridgeState.igEmailRefreshNonce === 'number' ? window.__tgBridgeState.igEmailRefreshNonce : 0;
+                      if ((window.__tgBridgeState.phase === 'RUNNING_TASKL1' && cid !== window.__tgLastCycleId) ||
+                          (window.__tgBridgeState.phase === 'REFRESH_PAYGO_EMAIL' && refreshNonce !== window.__tgLastEmailRefreshNonce)) {
                         window.__tgRunToken++;
                         window.__tgBusy = false;
                       }
@@ -843,20 +848,51 @@ object TelegramAutomationScript {
                   }
                 }
 
-                async function runPayGoeasyFlow(myToken) {
+                async function runPayGoeasyFlow(myToken, forceCancelFirst = false) {
                   const paygoTerms = ['paygobot', 'paygoeasy', 'paygo'];
-                  logTg('Starting PayGoBot email flow...', 'INFO');
+                  logTg(forceCancelFirst ? 'Mail restricted -> PayGoBot Cancel & Tasks...' : 'Starting PayGoBot email flow...', 'INFO');
                   const switched = await switchToBotChat('PayGoeasy_bot', paygoTerms, myToken);
                   if (!switched || !(await waitForBotChatReady(paygoTerms, myToken))) return;
 
+                  const initialEmails = getAllEmailsOnScreen();
+                  const initialLastEmail = initialEmails.length > 0 ? initialEmails[initialEmails.length - 1] : '';
+
+                  if (forceCancelFirst) {
+                    ensureReplyKeyboardVisibleIfCollapsed();
+                    await sleep(250);
+                    const needCancel = isActiveChatMatching(paygoTerms) &&
+                      !findTasksButton() &&
+                      !findCookiesButtonPayGo() &&
+                      !findCreateInstButtonPayGo() &&
+                      !!findCancelButton();
+                    if (needCancel) {
+                      const snapBeforeCancel = getChatSnapshotCount();
+                      const cancelOk = await executeStepWithVerify(
+                        'Cancel previous task (PayGoBot)',
+                        () => isActiveChatMatching(paygoTerms) ? findCancelButton() : null,
+                        () => {
+                          if (!isActiveChatMatching(paygoTerms)) return false;
+                          if (findTasksButton() || findReturnToMainMenuButton() || findCookiesButtonPayGo() || findCreateInstButtonPayGo()) {
+                            return true;
+                          }
+                          return getChatSnapshotCount() !== snapBeforeCancel && !findCancelButton();
+                        },
+                        false,
+                        myToken
+                      );
+                      if (!cancelOk || !isAutoActive(myToken)) return;
+                    }
+                  }
+
                   const hasCookiesOrCreate = () =>
-                    isActiveChatMatching(paygoTerms) && (!!findCookiesButtonPayGo() || !!findCreateInstButtonPayGo() || !!findFinalStartButton());
+                    isActiveChatMatching(paygoTerms) &&
+                    (!!findCookiesButtonPayGo() || !!findCreateInstButtonPayGo() || (!forceCancelFirst && !!findFinalStartButton()));
 
                   if (!hasCookiesOrCreate()) {
                     const step1Ok = await executeStepWithVerify(
                       'Tasks / Cancel (PayGoBot)',
                       () => isActiveChatMatching(paygoTerms) ? findTaskOrHandleCancel() : null,
-                      () => hasCookiesOrCreate(),
+                      () => isActiveChatMatching(paygoTerms) && (!!findCookiesButtonPayGo() || !!findCreateInstButtonPayGo() || !!findFinalStartButton()),
                       false,
                       myToken
                     );
@@ -886,7 +922,7 @@ object TelegramAutomationScript {
                   }
 
                   const allEmailsBefore = getAllEmailsOnScreen();
-                  const lastEmailBefore = allEmailsBefore.length > 0 ? allEmailsBefore[allEmailsBefore.length - 1] : '';
+                  const lastEmailBefore = (allEmailsBefore.length > 0 ? allEmailsBefore[allEmailsBefore.length - 1] : '') || initialLastEmail;
 
                   const step3Ok = await executeStepWithVerify(
                     'Final Start button (PayGoBot)',
@@ -914,7 +950,7 @@ object TelegramAutomationScript {
                         ...existingBlocked,
                         ...extractSixDigitCodesFromText(getChatAreaText())
                       ]);
-                      logTg('Captured Email: ' + latestEmail + ' -> Opening Main Browser!', 'SUCCESS');
+                      logTg('Captured Email: ' + latestEmail + ' -> Applying in Main Browser!', 'SUCCESS');
                       if (window.AndroidTgBridge && typeof window.AndroidTgBridge.onEmailCaptured === 'function') {
                         window.AndroidTgBridge.onEmailCaptured(latestEmail, JSON.stringify([...blockedSet]));
                       }
@@ -2477,8 +2513,13 @@ object TelegramAutomationScript {
                   const hash = (location.hash || '').toLowerCase();
                   const phase = st.phase || 'IDLE';
                   const cid = typeof st.cycleId === 'number' ? st.cycleId : 0;
+                  const refreshNonce = typeof st.igEmailRefreshNonce === 'number' ? st.igEmailRefreshNonce : 0;
 
                   if (phase === 'RUNNING_TASKL1' && cid !== window.__tgLastCycleId && window.__tgBusy) {
+                    window.__tgRunToken++;
+                    window.__tgBusy = false;
+                  }
+                  if (phase === 'REFRESH_PAYGO_EMAIL' && refreshNonce !== window.__tgLastEmailRefreshNonce && window.__tgBusy) {
                     window.__tgRunToken++;
                     window.__tgBusy = false;
                   }
@@ -2498,7 +2539,23 @@ object TelegramAutomationScript {
                     return;
                   }
 
-                  // 2. OTP request takes next priority
+                  // 2. Refresh PayGo email after mail restriction (keep previous IG info)
+                  if (phase === 'REFRESH_PAYGO_EMAIL' && refreshNonce !== window.__tgLastEmailRefreshNonce) {
+                    window.__tgLastEmailRefreshNonce = refreshNonce;
+                    lastPhaseHandled = phase;
+                    window.__tgBusy = true;
+                    const myToken = ++window.__tgRunToken;
+                    try {
+                      await runPayGoeasyFlow(myToken, true);
+                    } finally {
+                      if (myToken === window.__tgRunToken) {
+                        window.__tgBusy = false;
+                      }
+                    }
+                    return;
+                  }
+
+                  // 3. OTP request takes next priority
                   if (phase === 'NEED_OTP') {
                     window.__tgBusy = true;
                     const myToken = ++window.__tgRunToken;
@@ -2512,7 +2569,7 @@ object TelegramAutomationScript {
                     return;
                   }
 
-                  // 3. Running Taskl1 chain (explicitly started, reset after human check, or auto-looping on Taskl1_bot)
+                  // 4. Running Taskl1 chain (explicitly started, reset after human check, or auto-looping on Taskl1_bot)
                   if ((phase === 'RUNNING_TASKL1' && cid !== window.__tgLastCycleId) || (phase === 'IDLE' && hash.includes('taskl1_bot') && lastHashHandled !== hash)) {
                     window.__tgLastCycleId = cid;
                     lastHashHandled = hash;
@@ -2529,13 +2586,13 @@ object TelegramAutomationScript {
                     return;
                   }
 
-                  // 4. Running PayGo email capture if user/state is already in RUNNING_PAYGO
+                  // 5. Running PayGo email capture if user/state is already in RUNNING_PAYGO
                   if (phase === 'RUNNING_PAYGO' && st.igUser && !st.igEmail && lastPhaseHandled !== phase) {
                     lastPhaseHandled = phase;
                     window.__tgBusy = true;
                     const myToken = ++window.__tgRunToken;
                     try {
-                      await runPayGoeasyFlow(myToken);
+                      await runPayGoeasyFlow(myToken, false);
                     } finally {
                       if (myToken === window.__tgRunToken) {
                         window.__tgBusy = false;

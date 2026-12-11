@@ -44,6 +44,7 @@ fun WebViewHost(
     onVerifyLocalCaCert: (error: android.net.http.SslError?) -> Boolean = { false },
     onRequestOtpFromTelegram: () -> Unit = {},
     onHumanOrErrorDetected: (reason: String) -> Unit = {},
+    onMailRestrictionDetected: (failedEmail: String) -> Unit = {},
     onSignupCompletedCandidate: (browserId: String) -> Unit = {},
     onRequestXOtpFromTelegram: (isExtra2fa: Boolean) -> Unit = {},
     onXAccountCreated: (browserId: String, cycleId: Long) -> Unit = { _, _ -> },
@@ -65,6 +66,7 @@ fun WebViewHost(
     val currentOnVerifyLocalCa = rememberUpdatedState(onVerifyLocalCaCert)
     val currentOnRequestOtp = rememberUpdatedState(onRequestOtpFromTelegram)
     val currentOnHumanOrError = rememberUpdatedState(onHumanOrErrorDetected)
+    val currentOnMailRestriction = rememberUpdatedState(onMailRestrictionDetected)
     val currentOnSignupCandidate = rememberUpdatedState(onSignupCompletedCandidate)
     val currentOnRequestXOtp = rememberUpdatedState(onRequestXOtpFromTelegram)
     val currentOnXAccountCreated = rememberUpdatedState(onXAccountCreated)
@@ -87,6 +89,7 @@ fun WebViewHost(
             onVerifyLocalCaCert = { err -> currentOnVerifyLocalCa.value(err) },
             onRequestOtpFromTelegram = { currentOnRequestOtp.value() },
             onHumanOrErrorDetected = { reason -> currentOnHumanOrError.value(reason) },
+            onMailRestrictionDetected = { failedEmail -> currentOnMailRestriction.value(failedEmail) },
             onSignupCompletedCandidate = { bId -> currentOnSignupCandidate.value(bId) },
             onRequestXOtpFromTelegram = { isExtra2fa -> currentOnRequestXOtp.value(isExtra2fa) },
             onXAccountCreated = { bId, cid -> currentOnXAccountCreated.value(bId, cid) },
